@@ -2,13 +2,20 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
-  <meta http-equiv="refresh" content="0; url=https://wbapp-qwcrr1cn3jwyfvr87ksplf.app.workbuddy.host/?sharecode=IXDE3Q7TMB">
   <title>Redirecting…</title>
 </head>
 <body>
-  <p>正在跳转… 如未自动跳转，<a href="https://wbapp-qwcrr1cn3jwyfvr87ksplf.app.workbuddy.host/?sharecode=IXDE3Q7TMB">请点这里</a>。</p>
+  <p>正在跳转… 如未自动跳转，<a id="lnk" href="#">请点这里</a>。</p>
   <script>
-    window.location.replace('https://wbapp-qwcrr1cn3jwyfvr87ksplf.app.workbuddy.host/?sharecode=IXDE3Q7TMB');
+    // 默认跳转目标：修仙游戏本体
+    var GAME = 'https://wbapp-qwcrr1cn3jwyfvr87ksplf.app.workbuddy.host/?sharecode=IXDE3Q7TMB';
+    // 去掉路径末尾的斜杠，统一小写，便于匹配
+    var p = (location.pathname || '').replace(/\/+$/, '').toLowerCase();
+    // 路径以 /bot 结尾（如 /bot、/bot/）时，跳到同目录的 bot.html，并带上原有参数
+    var isBot = /\/bot$/.test(p);
+    var target = isBot ? ('bot.html' + location.search + location.hash) : GAME;
+    document.getElementById('lnk').href = target;
+    location.replace(target);
   </script>
 </body>
 </html>
