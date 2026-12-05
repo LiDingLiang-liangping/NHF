@@ -250,6 +250,9 @@
         <label>撤退血线</label>
         <input id="numRetreatHp" type="number" value="30" min="0" max="90" step="5">
         <span style="color:#7d9490;font-size:12px">% 低于此血线放弃战斗，突围回宗门中心站桩</span>
+        <label>站桩安全半径</label>
+        <input id="numStandClear" type="number" value="260" min="60" max="800" step="20">
+        <span style="color:#7d9490;font-size:12px">px 内还有怪就不站桩（会边退边等）</span>
       </div>
 
       <div class="hint">
@@ -351,7 +354,8 @@
     stuck: { x: 0, y: 0, t: 0 }, unstickUntil: 0,
     patrol: { x: 0, y: 0, until: 0 }, lastAx: 1, lastAy: 0,
     mpKite: false, pillNext: 0, potionCount: 0,
-    recover: false, zoneAlert: false // recover=撤退回中心站桩中；zoneAlert=已进蓝圈禁区带（迟滞标记）
+    recover: false, zoneAlert: false, // recover=撤退回中心站桩中；zoneAlert=已进蓝圈禁区带（迟滞标记）
+    dying: false, corpse: null // dying=当前处于倒地复活中；corpse={x,y,until}=上次阵亡点，复活后回去捡掉落
   };
   const Z = { mx: 0, my: 0, ax: 1, ay: 0, atk: false, q: false, e: false, r: false, h: false };
 
@@ -363,6 +367,7 @@
     BOT.patrol = { x: 0, y: 0, until: 0 };
     BOT.mpKite = false; BOT.pillNext = 0; // 低蓝风筝态与嗑药节流重置；potionCount 累计保留
     BOT.recover = false; BOT.zoneAlert = false; // 撤退站桩态 / 贴蓝圈告警态（都带迟滞）
+    BOT.dying = false; BOT.corpse = null;       // 倒地标记 / 上次死亡点（换号或重连不继承）
   }
 
   // ---------------- 工具 ----------------
@@ -529,6 +534,18 @@
       }
     }
 
+    // 阵亡点记录：服务端倒地（me.down 或 hp<=0）那一刻记下坐标，复活后回那儿翻掉落。
+    // 只在“刚倒地”时记一次，避免复活过程中坐标被服务端拉回圣地导致记错。
+    if (me) {
+      const downNow = !!(me.down || me.hp <= 0);
+      if (downNow && !BOT.dying) {
+        BOT.dying = true;
+        BOT.corpse = { x: me.x, y: me.y, until: Date.now() + 180000 }; // 3 分钟内有效，超时放弃
+      } else if (!downNow) {
+        BOT.dying = false;
+      }
+    }
+
     if (BOT.on && me && me.hp > 0) stepBot(m, me);
 
     draw(m); hud(m, me);
@@ -600,6 +617,17 @@
       if (d < bd) { bd = d; best = z; }
     }
     return best;
+  }
+
+  // 最近的“活着的怪”，超过半径返回 null。用于判断能不能站桩（仇恨范围内有怪就别站）
+  function aggroNear(m, p, r) {
+    let best = null, bd = r;
+    for (const mo of (m.monsters || [])) {
+      if (mo.hp !== undefined && mo.hp <= 0) continue;
+      const d = Math.hypot(mo.x - p.x, mo.y - p.y);
+      if (d < bd) { bd = d; best = mo; }
+    }
+    return best ? { mo: best, d: bd } : null;
   }
 
   // 突围方向：从蓝圈边上被围住时，在 8 个方向里挑一个“离蓝心更远 + 附近怪更少”的方向
@@ -729,11 +757,29 @@
 
     if (BOT.recover && $('chkSmartMove').checked) {
       atk = false; q = false; e = false; // 只管跑/回血，不还手，省蓝也避免重新拉仇恨
+      const clearR = Number($('numStandClear').value) || 260; // 站桩安全半径：这么近有怪就不能站
       if (zoneNow) {
         const zd = Math.hypot(zoneNow.x - meP.x, zoneNow.y - meP.y);
         if (zd <= 26) {
-          mx = 0; my = 0;                       // 已到中心：站桩等回复
-          botMode = '站桩恢复';
+          const ag = aggroNear(m, meP, clearR);
+          if (!ag) {
+            mx = 0; my = 0;                     // 中心且附近无怪：站桩等回复
+            botMode = '站桩恢复';
+          } else {
+            // 中心附近有怪在仇恨范围内 → 不站桩，挑一个“还在圈里、离那怪最远”的方向挪
+            const ang0 = Math.atan2(meP.y - ag.mo.y, meP.x - ag.mo.x);
+            let bx = Math.cos(ang0), by = Math.sin(ang0), bs = -1e9;
+            for (let i = 0; i < 8; i++) {
+              const a = i * Math.PI / 4, dx = Math.cos(a), dy = Math.sin(a);
+              const px = meP.x + dx * 120, py = meP.y + dy * 120;
+              const inZone = !!safeAt(px, py);                       // 必须仍留在圈内
+              const far = Math.hypot(px - ag.mo.x, py - ag.mo.y);    // 离怪越远越好
+              const score = (inZone ? 1000 : 0) + far;
+              if (score > bs) { bs = score; bx = dx; by = dy; }
+            }
+            mx = bx; my = by;
+            botMode = '圈内避怪';
+          }
         } else {
           // 突围：直线冲中心，不切线、不磨边；被 3 只以上怪贴脸围住才换个方向硬挤
           let gx = (zoneNow.x - meP.x) / Math.max(1, zd);
@@ -752,10 +798,34 @@
         BOT.moveTarget = { x: zoneNow.x, y: zoneNow.y, kind: 'home' };
       } else {
         // 附近没有宗门：朝怪最少的方向跑开，跑出空场后原地站桩
-        let crowd = 0;
-        for (const mo of (m.monsters || [])) if (Math.hypot(mo.x - meP.x, mo.y - meP.y) < 220) crowd++;
-        if (crowd === 0) { mx = 0; my = 0; botMode = '站桩恢复'; }
+        const ag = aggroNear(m, meP, clearR);
+        if (!ag) { mx = 0; my = 0; botMode = '站桩恢复'; }
         else { const esc = escapeDir(m, meP, { x: meP.x - 1, y: meP.y }, true); mx = -esc.x; my = -esc.y; botMode = '撤离怪群'; }
+      }
+      ax = mx; ay = my;
+    } else if (BOT.corpse && now < BOT.corpse.until) {
+      // ② 阵亡回访：复活后回死亡点翻掉落。掉落已被捡走（到了附近却没有任何掉落）就取消。
+      atk = false; q = false; e = false; // 赶路优先，不主动开战
+      const c = BOT.corpse;
+      const cd = Math.hypot(c.x - meP.x, c.y - meP.y);
+      let ld = null, ldd = Infinity;
+      for (const d of (m.drops || [])) {                  // 死亡点 150px 内的掉落算“尸位战利品”
+        if (Math.hypot(d.x - c.x, d.y - c.y) > 150) continue;
+        const dd = Math.hypot(d.x - meP.x, d.y - meP.y);
+        if (dd < ldd) { ldd = dd; ld = d; }
+      }
+      if (ld) {
+        if (ldd > 30) { mx = (ld.x - meP.x) / Math.max(1, ldd); my = (ld.y - meP.y) / Math.max(1, ldd); }
+        else { mx = 0; my = 0; }                          // 站到掉落点上，等服务端自动拾取
+        botMode = '回死亡点捡物';
+        BOT.moveTarget = { x: ld.x, y: ld.y, kind: 'corpse' };
+      } else if (cd > 45) {
+        mx = (c.x - meP.x) / Math.max(1, cd); my = (c.y - meP.y) / Math.max(1, cd);
+        botMode = '赶回死亡点';
+        BOT.moveTarget = { x: c.x, y: c.y, kind: 'corpse' };
+      } else {
+        BOT.corpse = null;                                // 到了、附近没掉落 = 已被捡走，取消寻回
+        botMode = '待机';
       }
       ax = mx; ay = my;
     } else if ((() => {
