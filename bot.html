@@ -58,6 +58,7 @@
   select { flex: 1; }
   input[type=number] { width: 74px; text-align: right; }
   input[type=text] { flex: 1; }
+  input[type=password] { flex: 1; } /* 密码框跟道号/分享码一样撑满整行 */
   input[type=checkbox] { width: 16px; height: 16px; accent-color: #5adcc0; }
   button { border: 1px solid rgba(120,220,210,.35); background: rgba(90,205,190,.16);
     color: #c9f5ec; border-radius: 9px; padding: 10px 14px; font-size: 14px;
@@ -292,6 +293,7 @@
   <div class="row"><label>服务器</label><input id="inHost" type="text" value="wbapp-qwcrr1cn3jwyfvr87ksplf.app.workbuddy.host"></div>
   <div class="row"><label>分享码</label><input id="inCode" type="text" value="IXDE3Q7TMB"></div>
   <div class="row"><label>道号</label><input id="inName" type="text" value="测试端" maxlength="12"></div>
+  <div class="row"><label>密码</label><input id="inPwd" type="password" value="" maxlength="32" placeholder="首次可留空设置，之后必填" autocomplete="current-password"></div>
   <div class="row"><label>宗门</label>
     <select id="inSect">
       <option value="jin">金宗·剑修</option>
@@ -377,16 +379,19 @@
   window.addEventListener('resize', resize);
 
   // ---------------- 连接 ----------------
+  let loginOk = false; // 本次连接是否已收到 welcome（决定出错时要不要把登录层放回来）
   function connect() {
     let raw = $('inHost').value.trim();
     if (!raw && location.host && !/^(127\.0\.0\.1|localhost|\[::1\])$/.test(location.hostname)) raw = location.host;
     let host = raw.replace(/^[a-zA-Z]+:\/\//, '').split('/')[0].trim();
     const code = $('inCode').value.trim();
     const name = ($('inName').value.trim() || '测试端').slice(0, 12);
+    const pwd = $('inPwd').value || ''; // 服务端新增密码：同道号首次登录时设置，之后必须一致
     const sect = $('inSect').value;
     if (!host) { $('msg').textContent = '请先填写服务器域名（形如 wbapp-xxxx.app.workbuddy.host）'; return; }
 
     const isLocal = /^(127\.0\.0\.1|localhost|\[::1\])$/.test(host);
+    loginOk = false; myId = 0; me = null; // 重新连接：清掉上一局的登录态，出错时登录层才会回来
     const proto = isLocal ? 'ws' : 'wss';
     const url = `${proto}://${host}/ws` + (code ? `?sharecode=${encodeURIComponent(code)}` : '');
     $('msg').textContent = '连接中… ' + url;
@@ -396,11 +401,12 @@
 
     ws.onopen = () => {
       $('msg').textContent = '';
-      ws.send(JSON.stringify({ type: 'join', name, sect }));
+      ws.send(JSON.stringify({ type: 'join', name, sect, password: pwd }));
     };
     ws.onmessage = (ev) => {
       let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
       if (m.type === 'welcome') {
+        loginOk = true;
         myId = m.id; me = m.player; WORLD = m.world || WORLD;
         cam.init = false;
         // 保存静态配置
@@ -434,6 +440,8 @@
       } else if (m.type === 'error') {
         $('msg').textContent = m.text || '登录失败';
         toast('错误: ' + (m.text || ''));
+        // 未拿到 welcome 就报错=登录没过（道号被占/密码不对），把登录层放回来方便改了重试
+        if (!loginOk) $('login').style.display = 'flex';
       }
     };
     ws.onclose = (ev) => {
@@ -442,7 +450,11 @@
       // 断线即停机器人，复位按钮与行为标签，避免重连后残留运行态
       BOT.on = false; BOT.mode = '已停止'; BOT.moveTarget = null;
       $('btnRun').textContent = '开始自动战斗'; $('btnRun').classList.remove('on');
-      if (ev.code !== 1000) $('msg').textContent = `连接被关闭（code=${ev.code}），多半是地址/分享码不对，或该页面不允许跨域连接`;
+      // 断线后回到登录层，方便直接重连（例如改密码后再点“连接并进入”）
+      const wasIn = loginOk;
+      loginOk = false; myId = 0; me = null;
+      $('login').style.display = 'flex'; $('btnConn').disabled = false;
+      if (wasIn && ev.code !== 1000) $('msg').textContent = `连接被关闭（code=${ev.code}），多半是地址/分享码不对，或该页面不允许跨域连接`;
     };
     ws.onerror = () => {
       const hint = location.protocol === 'file:'
@@ -452,6 +464,12 @@
       toast('WebSocket error（请看 F12 Console/Network）');
     };
   }
+
+  // 登录层：道号 / 密码输入框里按回车直接连接
+  ['inName', 'inPwd'].forEach(id => {
+    const el = $(id);
+    if (el) el.addEventListener('keydown', e => { if (e.key === 'Enter') connect(); });
+  });
 
   // ---------------- 每帧 ----------------
   function onState(m) {
