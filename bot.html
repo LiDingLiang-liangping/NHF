@@ -1,0 +1,1368 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>协议测试端 · 战斗/聊天/商店/宗门</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #07131a; color: #cfe8e4;
+    font: 14px/1.5 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+  #cv { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+
+  /* 顶部状态条 */
+  #hud { position: absolute; left: 0; right: 0; top: 0; padding: 8px 12px;
+    display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center;
+    background: linear-gradient(180deg, rgba(4,12,16,.92), rgba(4,12,16,0));
+    font-size: 12px; pointer-events: none; z-index: 3; }
+  #hud b { color: #8ef0d8; font-size: 13px; }
+  #hud .tag { padding: 1px 7px; border-radius: 20px; background: rgba(255,255,255,.08); }
+  #hud .tag.on { background: rgba(80,220,150,.18); color: #6ff0a8; }
+
+  /* 顶部轻提示 */
+  #toast { position: absolute; top: 46px; left: 50%; transform: translateX(-50%);
+    max-width: 92vw; background: rgba(10,24,28,.94); border: 1px solid rgba(120,220,210,.3);
+    color: #d5eeea; padding: 7px 14px; border-radius: 20px; font-size: 12px; z-index: 8;
+    opacity: 0; transition: opacity .25s; pointer-events: none; text-align: center; }
+  #toast.show { opacity: 1; }
+
+  /* 底部多功能面板 */
+  #sheet { position: absolute; left: 0; right: 0; bottom: 0; max-height: 58vh; z-index: 5;
+    display: flex; flex-direction: column;
+    background: rgba(6,16,20,.96); border-top: 1px solid rgba(120,220,210,.22);
+    border-radius: 14px 14px 0 0; backdrop-filter: blur(8px); }
+  .tabbar { display: flex; gap: 4px; padding: 8px 10px 0; flex: 0 0 auto; }
+  .tabbar button { flex: 1; padding: 9px 4px; font-size: 13px; border-radius: 9px 9px 0 0;
+    background: transparent; border: 1px solid transparent; color: #7d9490; font-weight: 600; }
+  .tabbar button.active { background: rgba(90,205,190,.16); color: #c9f5ec; border-color: rgba(120,220,210,.3); }
+  .tabbody { overflow-y: auto; padding: 10px 12px 18px; flex: 1 1 auto; -webkit-overflow-scrolling: touch; }
+  .pane { display: none; }
+  .pane.active { display: block; }
+
+  /* 面板收起：只留一条窄 tab 条，露出整块画布 */
+  #sheet { transition: max-height .22s ease; }
+  #sheet.collapsed { max-height: 40px; }
+  #sheet.collapsed .tabbody { display: none; }
+  #sheet.collapsed .tabbar { padding: 3px 8px; }
+  #sheet.collapsed .tabbar button { padding: 5px 4px; font-size: 12px; opacity: .8; }
+  .tabbar .fold { flex: 0 0 38px; font-size: 15px; color: #8fd6ff; }
+  #btnView { position: absolute; right: 10px; top: 88px; z-index: 4; padding: 6px 12px;
+    border-radius: 18px; background: rgba(8,24,30,.86); border: 1px solid rgba(120,220,210,.35);
+    color: #c9f5ec; font-size: 12px; font-weight: 600; }
+  #btnView.on { background: rgba(90,205,190,.22); border-color: rgba(140,235,220,.6); }
+
+  .row { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; flex-wrap: wrap; }
+  .row > label { color: #7d9490; font-size: 12px; white-space: nowrap; }
+  select, input { background: rgba(255,255,255,.07); border: 1px solid rgba(120,220,210,.25);
+    color: #d5eeea; border-radius: 8px; padding: 8px 10px; font-size: 13px; min-width: 0; }
+  select { flex: 1; }
+  input[type=number] { width: 74px; text-align: right; }
+  input[type=text] { flex: 1; }
+  input[type=checkbox] { width: 16px; height: 16px; accent-color: #5adcc0; }
+  button { border: 1px solid rgba(120,220,210,.35); background: rgba(90,205,190,.16);
+    color: #c9f5ec; border-radius: 9px; padding: 10px 14px; font-size: 14px;
+    cursor: pointer; font-weight: 600; }
+  button.main { flex: 1; }
+  button.on { background: rgba(240,150,90,.22); border-color: #e8a05c; color: #ffd9b8; }
+  button.sm { padding: 6px 10px; font-size: 12px; border-radius: 7px; }
+  button.danger { border-color: rgba(255,120,100,.45); background: rgba(230,90,70,.16); color: #ffb3a4; }
+  button:disabled { opacity: .4; }
+  .hint { font-size: 11px; color: #64807c; line-height: 1.6; margin: 4px 0 8px; }
+  .sec-title { font-size: 12px; color: #8ef0d8; font-weight: 700; margin: 12px 0 6px;
+    border-left: 3px solid rgba(142,240,216,.5); padding-left: 8px; }
+
+  /* 聊天 */
+  #chatList { height: 32vh; overflow-y: auto; background: rgba(0,0,0,.25); border: 1px solid rgba(120,220,210,.15);
+    border-radius: 10px; padding: 8px 10px; font-size: 13px; margin-bottom: 8px; }
+  .chat-line { margin-bottom: 4px; word-break: break-word; line-height: 1.5; }
+  .chat-line .cn { color: #7fd8c4; font-weight: 700; margin-right: 6px; }
+  .chat-line.sys { color: #8fa6a2; font-size: 12px; text-align: center; }
+  .chat-line .ct { color: #dcebe8; }
+  #chatInput { flex: 1; }
+
+  /* 商店 / 宗门卡片 */
+  .card { background: rgba(255,255,255,.04); border: 1px solid rgba(120,220,210,.14);
+    border-radius: 10px; padding: 9px 11px; margin-bottom: 8px; }
+  .card .gname { font-weight: 700; color: #e6f5f1; font-size: 13px; }
+  .card .gdesc { font-size: 11px; color: #8aa39f; margin: 2px 0 6px; line-height: 1.5; }
+  .card .gfoot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .price { color: #ffd27a; font-size: 12px; font-weight: 700; }
+  .own { color: #8ef0d8; font-size: 11px; }
+  .tag2 { font-size: 11px; padding: 1px 8px; border-radius: 20px; background: rgba(255,255,255,.08); color: #a9c2bd; }
+  .tag2.war { background: rgba(255,107,90,.18); color: #ff9d8c; }
+  .tag2.ally { background: rgba(110,230,160,.16); color: #7ee8a0; }
+  .tag2.peace { background: rgba(160,180,200,.14); color: #b9c8d4; }
+  .grid2 { display: flex; gap: 8px; flex-wrap: wrap; }
+  .grid2 > * { flex: 1; min-width: 130px; }
+  .empty { color: #64807c; font-size: 12px; text-align: center; padding: 14px 0; }
+
+  /* 登录层 */
+  #login { position: absolute; inset: 0; display: flex; flex-direction: column;
+    justify-content: center; gap: 12px; padding: 28px; z-index: 20;
+    background: radial-gradient(circle at 50% 30%, #10303a, #07131a 70%); }
+  #login h1 { font-size: 20px; text-align: center; color: #9df0de; margin-bottom: 6px; }
+  #login p { font-size: 12px; color: #6f8a86; text-align: center; line-height: 1.7; }
+  #login .row { margin-bottom: 0; }
+  #msg { min-height: 18px; font-size: 12px; color: #ff9a86; text-align: center; }
+</style>
+</head>
+<body>
+<canvas id="cv"></canvas>
+
+<div id="hud">
+  <span class="tag" id="tConn">未连接</span>
+  <span>坐标 <b id="tPos">-</b></span>
+  <span>血 <b id="tHp">-</b></span>
+  <span>灵力 <b id="tMp">-</b></span>
+  <span>回气丹 <b id="tPotion">0</b></span>
+  <span>Lv <b id="tLv">-</b></span>
+  <span>灵石 <b id="tSt">-</b></span>
+  <span>在线 <b id="tOn">-</b></span>
+  <span>杀怪 <b id="tKill">0</b></span>
+  <span>杀人 <b id="tPvp">0</b></span>
+  <span>伤害 <b id="tDmg">0</b></span>
+  <span>采草 <b id="tGather">0</b></span>
+  <span>行为 <b id="tMode" style="color:#8ef0d8">待机</b></span>
+</div>
+
+<div id="toast"></div>
+<button id="btnView" title="切换整张地图/跟随视角">全局</button>
+
+<div id="sheet">
+  <div class="tabbar">
+    <button data-tab="battle" class="active">战斗</button>
+    <button data-tab="chat">聊天</button>
+    <button data-tab="shop">商店</button>
+    <button data-tab="sect">宗门</button>
+    <button id="btnFold" class="fold" title="收起面板，露出整块画面">⌄</button>
+  </div>
+  <div class="tabbody">
+
+    <!-- ============ 战斗 ============ -->
+    <div class="pane active" id="pane-battle">
+      <div class="row">
+        <button class="main" id="btnRun" disabled>开始自动战斗</button>
+        <button id="btnAim">按住瞄准</button>
+      </div>
+      <div class="row">
+        <label>目标</label>
+        <select id="selScope">
+          <option value="monster">只打怪（PvE）</option>
+          <option value="player">只打人（PvP）</option>
+          <option value="both">打怪 + 打人</option>
+        </select>
+      </div>
+      <div class="row">
+        <label style="display:flex;align-items:center;gap:6px">
+          <input type="checkbox" id="chkHostile"> 打人时只选敌对宗门
+        </label>
+      </div>
+      <div class="row">
+        <label>策略</label>
+        <select id="selTarget">
+          <option value="nearest">最近</option>
+          <option value="weakest">血最少</option>
+          <option value="strongest">血最多</option>
+        </select>
+        <label>距离</label>
+        <input id="numRange" type="number" value="70" min="20" max="400">
+      </div>
+      <div class="row">
+        <label>走位</label>
+        <select id="selMove">
+          <option value="chase">直线追击</option>
+          <option value="kite" selected>保持距离</option>
+          <option value="stand">原地站桩</option>
+        </select>
+        <label>低血</label>
+        <input id="numHeal" type="number" value="45" min="0" max="100">
+        <span style="color:#7d9490;font-size:12px">% 放 R</span>
+      </div>
+
+      <div class="sec-title">🧠 智能辅助（踏盲区 / 采草 / 走位 / 技能）</div>
+      <div class="row">
+        <label style="display:flex;align-items:center;gap:6px" title="安全区外圈 r+130 ~ r+280 是脱战盲区，踏入后妖兽自动断仇恨；开启后机器人在盲区环内自动朝远离圣地的方向走出">
+          <input type="checkbox" id="chkLeaveBlind" checked> 自动踏出盲区
+        </label>
+        <label style="display:flex;align-items:center;gap:6px" title="野外灵草走近即自动采集（无采集按键）；无战斗目标时机器人自动寻路到最近灵草，采完换下一株">
+          <input type="checkbox" id="chkGather" checked> 顺路采草药
+        </label>
+        <label style="display:flex;align-items:center;gap:6px" title="风筝时切线绕圈、卡住时自动侧向脱困、靠近世界边界时回拉，避免直线退到角落">
+          <input type="checkbox" id="chkSmartMove" checked> 智能走位
+        </label>
+      </div>
+      <div class="row">
+        <label style="display:flex;align-items:center;gap:6px" title="按已装备 Q/E 招式的冷却与灵力自动释放；Q 剑气为近战扇形需贴近，E 为已装备功法；R 仍按低血阈值回血">
+          <input type="checkbox" id="chkSmartSkill" checked> 智能技能 Q/E
+        </label>
+        <label style="display:flex;align-items:center;gap:6px" title="低血时按约 1.2s 节奏脉冲 H（固定辅助技能，具体效果以服务端为准，默认关闭）">
+          <input type="checkbox" id="chkSkillH"> 低血放 H
+        </label>
+        <label style="display:flex;align-items:center;gap:6px" title="无目标且附近无草药时，在世界内随机巡逻探索，避免站桩；与踏盲区配合">
+          <input type="checkbox" id="chkPatrol" checked> 无目标巡逻
+        </label>
+      </div>
+      <div class="row">
+        <label>采草半径</label>
+        <input id="numGatherD" type="number" value="900" min="100" max="4200" step="50">
+        <span style="color:#7d9490;font-size:12px">px 内寻草</span>
+        <label>H 血量</label>
+        <input id="numHpH" type="number" value="60" min="10" max="95">
+        <span style="color:#7d9490;font-size:12px">% 以下放 H</span>
+      </div>
+
+      <div class="sec-title">💧 灵力管理（持久战斗）</div>
+      <div class="row">
+        <label style="display:flex;align-items:center;gap:6px" title="当前灵力低于保留点数时不放 Q/E，避免把蓝耗空；普攻 atk 不耗蓝，仍可输出">
+          <input type="checkbox" id="chkMpReserve" checked> Q/E 灵力预留
+        </label>
+        <label style="display:flex;align-items:center;gap:6px" title="灵力低于低蓝%时强制后退拉开、暂停 Q/E，等服务端自然回蓝；回升到回满%才恢复技能（迟滞防反复横跳）">
+          <input type="checkbox" id="chkLowMpKite" checked> 低蓝拉开等回蓝
+        </label>
+        <label style="display:flex;align-items:center;gap:6px" title="气血低于血线且背包有回气丹时自动 usepill 服用；回气丹回 45% 气血，是红药，不回灵力">
+          <input type="checkbox" id="chkAutoPotion" checked> 低血自动吃回气丹
+        </label>
+      </div>
+      <div class="row">
+        <label>预留蓝</label>
+        <input id="numMpReserve" type="number" value="10" min="0" max="300" step="1">
+        <span style="color:#7d9490;font-size:12px">点（低于不放 Q/E）</span>
+        <label>低蓝</label>
+        <input id="numMpLow" type="number" value="25" min="5" max="90" step="1">
+        <span style="color:#7d9490;font-size:12px">% 拉开</span>
+        <label>回满</label>
+        <input id="numMpRecover" type="number" value="55" min="10" max="95" step="1">
+        <span style="color:#7d9490;font-size:12px">% 恢复技能</span>
+      </div>
+      <div class="row">
+        <label>吃丹血线</label>
+        <input id="numPotionHp" type="number" value="35" min="5" max="90" step="1">
+        <span style="color:#7d9490;font-size:12px">% 以下吃回气丹（回 45% 气血，非回蓝）</span>
+        <label>作战 leash</label>
+        <input id="numLeash" type="number" value="900" min="180" max="1600" step="20">
+        <span style="color:#7d9490;font-size:12px">px 离圣地太远就回拉（保证低蓝能几秒退进保护区）</span>
+      </div>
+
+      <div class="hint">
+        机器人只发送合法 input（方向/朝向/动作开关），不修改任何数值。<br>
+        「只打人」会把其他在线玩家作为目标；勾选敌对宗门后，仅在双方关系为「交战」时出手。<br>
+        盲区＝安全区外圈的脱战环（原版 WARD：警戒线 130 + 盲区宽 150），踏入妖兽自动断仇恨；草药走近即采、无需按键；Q/E 技能冷却与灵力由服务端权威结算，本端只按保守节奏脉冲。<br>
+        灵力：游戏没有回蓝丹药（回气丹回的是气血），蓝量由服务端自然回复（安全区/脱战通常更快，以实际为准）；本端只做 Q/E 预留与低蓝拉开等待，不修改蓝量。<br>
+        能否真正造成伤害由服务端按安全区、宗门关系、PvP 状态自行判定，本端不做任何绕过或伪装。
+      </div>
+    </div>
+
+    <!-- ============ 聊天 ============ -->
+    <div class="pane" id="pane-chat">
+      <div id="chatList"></div>
+      <div class="row">
+        <input id="chatInput" type="text" maxlength="200" placeholder="输入消息，回车发送（{type:chat}）">
+        <button id="btnChatSend">发送</button>
+      </div>
+      <div class="hint">接收服务端广播的 chat 消息（含系统消息）。消息仅在本端显示，不会修改服务器数据。</div>
+    </div>
+
+    <!-- ============ 商店 ============ -->
+    <div class="pane" id="pane-shop">
+      <div class="row">
+        <span class="price">💎 灵石 <b id="shopStones">-</b></span>
+        <span class="own">📜 驯兽符 <b id="shopCharms">-</b></span>
+        <span class="own">Lv <b id="shopLevel">-</b></span>
+        <button class="sm" id="btnShopRefresh">刷新</button>
+      </div>
+      <div id="shopBody"><div class="empty">连接后加载商店数据…</div></div>
+    </div>
+
+    <!-- ============ 宗门 ============ -->
+    <div class="pane" id="pane-sect">
+      <div class="row">
+        <button class="sm" id="btnSectRefresh">刷新宗门</button>
+        <button class="sm" id="btnOrder">切换弟子军令(Z)</button>
+        <button class="sm" id="btnSpectate">观战/取消(V)</button>
+      </div>
+      <div id="sectBody"><div class="empty">连接后加载宗门数据…</div></div>
+    </div>
+
+  </div>
+</div>
+
+<div id="login">
+  <h1>⚔ 协议测试端</h1>
+  <p>战斗 / 聊天 / 商店 / 宗门 四合一 · 只发合法协议包，不改数值。<br>连上后用底部面板控制。</p>
+  <div class="row"><label>服务器</label><input id="inHost" type="text" value="wbapp-qwcrr1cn3jwyfvr87ksplf.app.workbuddy.host"></div>
+  <div class="row"><label>分享码</label><input id="inCode" type="text" value="IXDE3Q7TMB"></div>
+  <div class="row"><label>道号</label><input id="inName" type="text" value="测试端" maxlength="12"></div>
+  <div class="row"><label>宗门</label>
+    <select id="inSect">
+      <option value="jin">金宗·剑修</option>
+      <option value="mu">木宗·灵修</option>
+      <option value="shui">水宗·法修</option>
+      <option value="huo">火宗·炎修</option>
+      <option value="tu">土宗·体修</option>
+    </select>
+  </div>
+  <button id="btnConn">连接并进入</button>
+  <div id="msg"></div>
+  <p style="font-size:11px;color:#5d7571;text-align:center;line-height:1.7">
+    提示：直接双击打开(file://)一般也能连 wss；若被浏览器拦截，<br>
+    可在本文件所在目录运行 <b>python -m http.server 8097</b>，再访问
+    <b>http://localhost:8097/bot.html</b>
+  </p>
+</div>
+
+<script>
+'use strict';
+(function () {
+  const $ = (id) => document.getElementById(id);
+  const cv = $('cv'), ctx = cv.getContext('2d');
+
+  let ws = null, myId = 0, me = null, state = null;
+  let WORLD = { width: 4200, height: 3200 };
+  let cam = { x: 0, y: 0, init: false };
+  let dpr = Math.min(2, window.devicePixelRatio || 1);
+  let VW = 0, VH = 0;
+  // 安全区（五宗圣地）与脱战盲区宽度，均由 welcome 下发；缺省值与原版一致
+  let SAFE_ZONES = [];
+  let WARD = { buffer: 130, blind: 150 };
+
+  // 服务端下发的静态配置（welcome）
+  const CFG = { shop: {}, pets: {}, disciples: {}, sects: {}, herbInfo: {}, forgeInfo: {}, bagInfo: {}, discipleCap: 0, skills: {} };
+  let politics = null;
+  const chatMsgs = [];
+
+  // BOT 运行态：统计 + 智能辅助的计时/记忆（每帧由 stepBot 读写）
+  const BOT = {
+    on: false, kills: 0, pvpKills: 0, dmg: 0,
+    prevHp: {}, prevPlayerHp: {}, prevHerb: {},
+    targetId: null, targetKind: null,
+    mode: '待机', gatherCount: 0, gatherTargetId: null, moveTarget: null,
+    skillNext: { q: 0, e: 0, h: 0 }, pulseUntil: { q: 0, e: 0, h: 0 },
+    strafe: 1, strafeFlipAt: 0,
+    stuck: { x: 0, y: 0, t: 0 }, unstickUntil: 0,
+    patrol: { x: 0, y: 0, until: 0 }, lastAx: 1, lastAy: 0,
+    mpKite: false, pillNext: 0, potionCount: 0
+  };
+  const Z = { mx: 0, my: 0, ax: 1, ay: 0, atk: false, q: false, e: false, r: false, h: false };
+
+  // 启动/重连时清空机器人的临时记忆（统计计数保留，避免误清累计）
+  function resetBotRuntime() {
+    BOT.mode = '待机'; BOT.gatherTargetId = null; BOT.moveTarget = null;
+    BOT.skillNext = { q: 0, e: 0, h: 0 }; BOT.pulseUntil = { q: 0, e: 0, h: 0 };
+    BOT.strafe = 1; BOT.strafeFlipAt = 0; BOT.stuck = { x: 0, y: 0, t: 0 }; BOT.unstickUntil = 0;
+    BOT.patrol = { x: 0, y: 0, until: 0 };
+    BOT.mpKite = false; BOT.pillNext = 0; // 低蓝风筝态与嗑药节流重置；potionCount 累计保留
+  }
+
+  // ---------------- 工具 ----------------
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+  let toastTimer = null;
+  function toast(text) {
+    const t = $('toast'); t.textContent = text; t.classList.add('show');
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 2600);
+  }
+  function log(text, isErr) { console.log('[bot]', text); if (isErr) toast(text); }
+  function send(obj) {
+    if (ws && ws.readyState === 1) { ws.send(JSON.stringify(obj)); return true; }
+    toast('尚未连接'); return false;
+  }
+
+  // ---------------- 画布 ----------------
+  function resize() {
+    VW = cv.clientWidth; VH = cv.clientHeight;
+    cv.width = Math.round(VW * dpr); cv.height = Math.round(VH * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  window.addEventListener('resize', resize);
+
+  // ---------------- 连接 ----------------
+  function connect() {
+    let raw = $('inHost').value.trim();
+    if (!raw && location.host && !/^(127\.0\.0\.1|localhost|\[::1\])$/.test(location.hostname)) raw = location.host;
+    let host = raw.replace(/^[a-zA-Z]+:\/\//, '').split('/')[0].trim();
+    const code = $('inCode').value.trim();
+    const name = ($('inName').value.trim() || '测试端').slice(0, 12);
+    const sect = $('inSect').value;
+    if (!host) { $('msg').textContent = '请先填写服务器域名（形如 wbapp-xxxx.app.workbuddy.host）'; return; }
+
+    const isLocal = /^(127\.0\.0\.1|localhost|\[::1\])$/.test(host);
+    const proto = isLocal ? 'ws' : 'wss';
+    const url = `${proto}://${host}/ws` + (code ? `?sharecode=${encodeURIComponent(code)}` : '');
+    $('msg').textContent = '连接中… ' + url;
+    log('尝试连接 ' + url);
+
+    try { ws = new WebSocket(url); } catch (e) { return ($('msg').textContent = '地址不合法：' + url); }
+
+    ws.onopen = () => {
+      $('msg').textContent = '';
+      ws.send(JSON.stringify({ type: 'join', name, sect }));
+    };
+    ws.onmessage = (ev) => {
+      let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+      if (m.type === 'welcome') {
+        myId = m.id; me = m.player; WORLD = m.world || WORLD;
+        cam.init = false;
+        // 保存静态配置
+        if (m.shop) CFG.shop = m.shop;
+        if (m.pets) CFG.pets = m.pets;
+        if (m.disciples) CFG.disciples = m.disciples;
+        if (m.sects) CFG.sects = m.sects;
+        if (m.herbInfo) CFG.herbInfo = m.herbInfo;
+        if (m.forgeInfo) CFG.forgeInfo = m.forgeInfo;
+        if (m.bagInfo) CFG.bagInfo = m.bagInfo;
+        if (m.discipleCap) CFG.discipleCap = m.discipleCap;
+        if (m.skills) CFG.skills = m.skills;
+        if (m.politics) politics = m.politics;
+        if (m.safeZones && m.safeZones.length) SAFE_ZONES = m.safeZones;
+        window.__ZONES = SAFE_ZONES; // 调试用：CDP 可读圣地列表（不参与逻辑）
+        if (m.ward) WARD = m.ward;
+        resetBotRuntime();
+        $('login').style.display = 'none';
+        $('btnRun').disabled = false;
+        $('tConn').textContent = '已进入'; $('tConn').className = 'tag on';
+        toast('进入 · ' + (me.name || ''));
+        renderShop(); renderSect();
+      } else if (m.type === 'state') {
+        state = m; onState(m);
+      } else if (m.type === 'chat') {
+        addChat(m.name, m.text, m.system, m.color);
+      } else if (m.type === 'notice') {
+        toast(m.text || '');
+      } else if (m.type === 'politics') {
+        politics = m; renderSect();
+      } else if (m.type === 'error') {
+        $('msg').textContent = m.text || '登录失败';
+        toast('错误: ' + (m.text || ''));
+      }
+    };
+    ws.onclose = (ev) => {
+      $('tConn').textContent = '已断开'; $('tConn').className = 'tag';
+      $('btnRun').disabled = true;
+      // 断线即停机器人，复位按钮与行为标签，避免重连后残留运行态
+      BOT.on = false; BOT.mode = '已停止'; BOT.moveTarget = null;
+      $('btnRun').textContent = '开始自动战斗'; $('btnRun').classList.remove('on');
+      if (ev.code !== 1000) $('msg').textContent = `连接被关闭（code=${ev.code}），多半是地址/分享码不对，或该页面不允许跨域连接`;
+    };
+    ws.onerror = () => {
+      const hint = location.protocol === 'file:'
+        ? '你是双击打开的本地文件(file://)。若仍失败，请改用本地服务器或部署到 https 页面打开（见下方说明）。'
+        : '检查域名、分享码，以及浏览器控制台的具体报错';
+      $('msg').textContent = '连接失败：' + hint;
+      toast('WebSocket error（请看 F12 Console/Network）');
+    };
+  }
+
+  // ---------------- 每帧 ----------------
+  function onState(m) {
+    window.__S = m; // 调试用：控制台 / CDP 可直接读最近一帧服务端状态（不参与任何逻辑）
+    const list = m.players || [];
+    const mine = list.find(p => p.id === myId);
+    if (mine) me = mine;
+
+    if (me) {
+      cam.x += (me.x - cam.x) * (cam.init ? 0.18 : 1);
+      cam.y += (me.y - cam.y) * (cam.init ? 0.18 : 1);
+      cam.init = true;
+    }
+
+    // 怪物击杀/伤害统计
+    const alive = new Set();
+    for (const mo of (m.monsters || [])) {
+      alive.add(mo.id);
+      if (BOT.prevHp[mo.id] !== undefined && mo.hp < BOT.prevHp[mo.id]) BOT.dmg += BOT.prevHp[mo.id] - mo.hp;
+      BOT.prevHp[mo.id] = mo.hp;
+    }
+    for (const id in BOT.prevHp) {
+      if (!alive.has(Number(id))) {
+        if (Number(id) === BOT.targetId && BOT.targetKind === 'm') BOT.kills++;
+        delete BOT.prevHp[id];
+      }
+    }
+    // 玩家击杀统计（血量由正转 0）
+    const aliveP = new Set();
+    for (const p of list) {
+      if (p.id === myId) continue;
+      aliveP.add(p.id);
+      const prev = BOT.prevPlayerHp[p.id];
+      if (prev !== undefined && prev > 0 && p.hp <= 0 && BOT.targetId === p.id && BOT.targetKind === 'p') BOT.pvpKills++;
+      BOT.prevPlayerHp[p.id] = p.hp;
+    }
+    for (const id in BOT.prevPlayerHp) if (!aliveP.has(Number(id))) delete BOT.prevPlayerHp[id];
+
+    // 草药采集统计：草药从 state.herbs 消失（被采走/刷新），且正是机器人当前寻路目标时计一次
+    const herbAlive = new Set();
+    for (const h of (m.herbs || [])) { herbAlive.add(h.id); BOT.prevHerb[h.id] = h; }
+    for (const id in BOT.prevHerb) {
+      if (!herbAlive.has(Number(id))) {
+        if (BOT.gatherTargetId === Number(id)) BOT.gatherCount++;
+        delete BOT.prevHerb[id];
+      }
+    }
+
+    if (BOT.on && me && me.hp > 0) stepBot(m, me);
+
+    draw(m); hud(m, me);
+    maybeRefreshShop();
+  }
+
+  // ---------------- 机器人 ----------------
+  // 汇总当前目标候选：怪 / 玩家 / 全部
+  function candidates(m) {
+    const out = [];
+    const scope = $('selScope').value;
+    if (scope !== 'player') {
+      for (const mo of (m.monsters || [])) if (mo.hp > 0)
+        out.push({ kind: 'm', id: mo.id, x: mo.x, y: mo.y, hp: mo.hp, maxHp: mo.maxHp, name: mo.name || '妖' });
+    }
+    if (scope !== 'monster') {
+      const hostile = $('chkHostile').checked;
+      for (const p of (m.players || [])) {
+        if (p.id === myId || p.hp <= 0) continue;
+        if (hostile && politics && me) {
+          const key = [me.sect, p.sect].sort().join(':');
+          const st = ((politics.rel || {})[key] || {}).state;
+          if (st !== 'war') continue; // 只打交战宗门
+        }
+        out.push({ kind: 'p', id: p.id, x: p.x, y: p.y, hp: p.hp, maxHp: p.maxHp, name: p.name || '修士' });
+      }
+    }
+    return out;
+  }
+
+  // ---------------- 机器人辅助判定 ----------------
+  // 原版 inBlind 判定（game.js 1247）：不在保护区内，且落在 r+buffer ~ r+buffer+blind 环带
+  function inBlind(p) {
+    for (const z of SAFE_ZONES) {
+      const d = Math.hypot(p.x - z.x, p.y - z.y);
+      if (d > z.r + WARD.buffer && d <= z.r + WARD.buffer + WARD.blind) return z;
+    }
+    return null;
+  }
+  // 最近草药（state.herbs；走近由服务端自动采集，无采集按键）
+  function nearestHerb(m, p, maxD) {
+    let best = null;
+    for (const h of (m.herbs || [])) {
+      const d = Math.hypot(h.x - p.x, h.y - p.y);
+      if (d <= maxD && (!best || d < best.d)) best = { h, d };
+    }
+    return best;
+  }
+  // 技能脉冲：满足 灵力/射程/冷却 时触发一次短脉冲（约 140ms），返回当前是否应按住
+  // key: 'q' | 'e'；meP 为当前玩家对象；target 为战斗目标（含 x,y）
+  function safeAt(x, y) {
+    for (const z of SAFE_ZONES) if (Math.hypot(z.x - x, z.y - y) <= z.r + 8) return z;
+    return null;
+  }
+
+  function nearestDrop(m, p, maxD) {
+    let best = null, bd = maxD || 420;
+    for (const dd of (m.drops || [])) {
+      const d = Math.hypot(dd.x - p.x, dd.y - p.y);
+      if (d < bd) { bd = d; best = dd; }
+    }
+    return best ? { x: best.x, y: best.y, d: bd } : null;
+  }
+
+  function nearestZone(p) {
+    let best = null, bd = Infinity;
+    for (const z of SAFE_ZONES) {
+      const d = Math.hypot(z.x - p.x, z.y - p.y);
+      if (d < bd) { bd = d; best = z; }
+    }
+    return best;
+  }
+
+  function skillPulse(key, meP, target, now) {
+    const id = meP.skills && meP.skills[key];
+    if (!id) return false;
+    const sk = CFG.skills[id] || {};
+    const cd = (sk.cd || (key === 'q' ? 2 : 5)) * 1000;
+    const mp = sk.mp || 0;
+    const range = sk.range || 120;
+    if (now < BOT.pulseUntil[key]) return true;   // 脉冲窗口未结束
+    if (now < BOT.skillNext[key]) return false;   // 冷却中
+    // 灵力预留：放完这一发后仍要保留 reserve 点，避免把蓝耗空（普攻不耗蓝，仍可输出）
+    const reserve = $('chkMpReserve').checked ? (Number($('numMpReserve').value) || 0) : 0;
+    if ((meP.mp || 0) < mp + reserve) return false;   // 灵力不足或会跌破预留
+    if (target) {
+      const d = Math.hypot(target.x - meP.x, target.y - meP.y);
+      if (d > range + 24) return false;           // 超出技能射程（留容差）
+    }
+    BOT.pulseUntil[key] = now + 140;
+    BOT.skillNext[key] = now + cd * 1.05;         // 保守略大于本地估算 CD（服务端权威）
+    return true;
+  }
+  // 向量归一化（服务端也会归一化，客户端先归一化避免斜向超速）
+  function norm(x, y) {
+    const l = Math.hypot(x, y);
+    return l > 1 ? { x: x / l, y: y / l } : { x, y };
+  }
+
+  function stepBot(m, meP) {
+    const now = Date.now();
+    const ms = candidates(m);
+
+    // 选目标（沿用 最近 / 血最少 / 血最多）
+    let best = null, bestVal = Infinity;
+    const mode = $('selTarget').value;
+    for (const t of ms) {
+      const d = Math.hypot(t.x - meP.x, t.y - meP.y);
+      const v = mode === 'weakest' ? t.hp : mode === 'strongest' ? -t.hp : d;
+      if (v < bestVal) { bestVal = v; best = t; }
+    }
+
+    const move = $('selMove').value;
+    const range = Number($('numRange').value) || 70;
+    const smartMove = $('chkSmartMove').checked;
+    const smartSkill = $('chkSmartSkill').checked;
+
+    let mx = 0, my = 0, ax = BOT.lastAx, ay = BOT.lastAy;
+    let atk = false, q = false, e = false, r = false, h = false;
+    let botMode = '待机';
+    BOT.moveTarget = null;
+    BOT.gatherTargetId = null; // 每帧重置，仅采草分支重新设置（本帧草药统计在 stepBot 之前已完成）
+
+    // 统一计算血/蓝百分比（R、H、自动吃丹、低蓝风筝共用）
+    const hpPct = meP.maxHp ? (meP.hp / meP.maxHp) * 100 : 100;
+    const mpPct = meP.maxMp ? (meP.mp / meP.maxMp) * 100 : 100;
+
+    // 低血 R（回春术，服务端权威 CD，持续按住即可，血满不消耗）
+    const healPct = Number($('numHeal').value) || 0;
+    r = healPct > 0 && hpPct < healPct;
+    // 低血 H（固定辅助技能，默认关闭；按约 1.2s 保守节奏脉冲，效果以服务端为准）
+    if ($('chkSkillH').checked) {
+      const hTh = Number($('numHpH').value) || 60;
+      if (hpPct < hTh && now >= BOT.skillNext.h) {
+        BOT.pulseUntil.h = now + 140; BOT.skillNext.h = now + 1200;
+      }
+      h = now < BOT.pulseUntil.h;
+    }
+
+    // 自动吃回气丹（potion 回 45% 气血，是红药；注意它不回灵力）。保守 1.5s 间隔，服务端权威结算
+    if ($('chkAutoPotion').checked && meP.hp > 0) {
+      const potionHp = Number($('numPotionHp').value) || 35;
+      const potions = meP.potions || 0;
+      if (hpPct < potionHp && potions > 0 && now >= BOT.pillNext) {
+        send({ type: 'usepill', id: 'potion' });
+        BOT.pillNext = now + 1500;
+        BOT.potionCount++;
+      }
+    }
+
+    // 低蓝迟滞状态：低于“低蓝%”进入拉开等回蓝，回升到“回满%”才恢复技能（避免反复横跳）
+    const mpLow = Number($('numMpLow').value) || 25;
+    const mpRecover = Math.max(mpLow + 10, Number($('numMpRecover').value) || 55);
+    if ($('chkLowMpKite').checked) {
+      if (!BOT.mpKite && mpPct < mpLow) BOT.mpKite = true;
+      else if (BOT.mpKite && mpPct >= mpRecover) BOT.mpKite = false;
+    } else {
+      BOT.mpKite = false;
+    }
+    // 是否处于“需要贴着圣地打”的保守状态：撤退中、灵力没满、或血偏低
+    const needSafe = BOT.mpKite || mpPct < mpRecover || hpPct < 60;
+
+    // ① 最高优先级：自动踏出盲区（安全区外圈脱战环，径向远离圣地中心）
+    // 但“正要回拉靠近圣地”（超出 leash）或“低蓝撤退”时不执行，否则两股力互相打架、来回抖动
+    const zoneNow = nearestZone(meP);
+    const leashV = Number($('numLeash').value) || 420;
+    const pullBack = $('chkSmartMove').checked && needSafe && zoneNow &&
+      Math.hypot(zoneNow.x - meP.x, zoneNow.y - meP.y) > leashV;
+    const blindZ = (!pullBack && !BOT.mpKite && !best && $('chkLeaveBlind').checked) ? inBlind(meP) : null;
+    if (blindZ) {
+      const d = Math.max(1, Math.hypot(meP.x - blindZ.x, meP.y - blindZ.y));
+      const ox = (meP.x - blindZ.x) / d, oy = (meP.y - blindZ.y) / d; // 径向向外
+      if ($('chkSmartMove').checked) {
+        mx = -ox; my = -oy;  // 朝圣地内侧走出盲区：距离更短，进保护区同样断仇恨，便于打带跑
+      } else {
+        mx = ox; my = oy;    // 原版行为：向外离开
+      }
+      ax = mx; ay = my;
+      botMode = '脱离盲区';
+      // 脱离时不主动攻击/放 QE；R/H 保命仍在上面生效
+    } else if (best) {
+      // ② 有战斗目标
+      const d = Math.hypot(best.x - meP.x, best.y - meP.y);
+      const dx = (best.x - meP.x) / Math.max(d, 1);
+      const dy = (best.y - meP.y) / Math.max(d, 1);
+      ax = dx; ay = dy;
+      BOT.targetId = best.id; BOT.targetKind = best.kind;
+
+      // 风筝绕圈方向：每隔约 2.2s 翻转，避免一直朝一个方向退到角落
+      if (smartMove && now > BOT.strafeFlipAt) { BOT.strafe *= -1; BOT.strafeFlipAt = now + 2200; }
+      const tx = -dy, ty = dx; // 切向（垂直于目标方向）
+
+      // 掉落优先：掉落物比目标怪更近时，先走过去捡（拾取是走近自动结算，不占输出）
+      const drop = nearestDrop(m, meP, 420);
+
+      if (BOT.mpKite) {
+        // 低蓝撤退：实测确认“交战中灵力完全不回复”，只有脱战才回蓝，
+        // 所以必须真正甩掉仇恨——全速跑向最近圣地（进保护区即断仇恨），没有圣地才直线远离妖兽
+        const zone = zoneNow;
+        let gx, gy;
+        if (zone) { gx = zone.x - meP.x; gy = zone.y - meP.y; }
+        else { gx = -dx; gy = -dy; }
+        const gd = Math.max(1, Math.hypot(gx, gy));
+        if (zone && gd <= zone.r + 10) { mx = 0; my = 0; }  // 已进保护区，原地等回蓝
+        else { mx = gx / gd; my = gy / gd; }                 // 全速撤离
+        atk = false;                                        // 撤退时不还手，避免重新拉起仇恨
+        botMode = '撤退回蓝';
+      } else if (drop && drop.d < d) {
+        // 掉落物更近：先捡，别为了追怪把掉落丢在身后
+        const gx = (drop.x - meP.x) / Math.max(1, drop.d), gy = (drop.y - meP.y) / Math.max(1, drop.d);
+        mx = gx; my = gy; ax = gx; ay = gy;
+        atk = d <= range;                    // 怪贴脸就边捡边打
+        BOT.moveTarget = { x: drop.x, y: drop.y, kind: 'drop' };
+        botMode = '捡掉落';
+      } else if (d > range) {
+        if (move !== 'stand') { mx = dx; my = dy; } // 追击
+      } else if (move === 'kite') {
+        // 后退拉距离，但严格不踏进安全区（蓝圈）：进去后服务端会屏蔽攻击，
+        // 就会出现“在蓝区边缘来回蹭、打不到怪”的假动作。会踩进去时改成纯切向绕圈。
+        let rx = -dx * 0.78, ry = -dy * 0.78;
+        if (safeAt(meP.x + rx * 150, meP.y + ry * 150)) { rx = tx * BOT.strafe; ry = ty * BOT.strafe; }
+        mx = rx + (smartMove ? tx * BOT.strafe * 0.32 : 0);
+        my = ry + (smartMove ? ty * BOT.strafe * 0.32 : 0);
+        atk = true;
+      } else {
+        atk = true; // chase / stand 贴脸输出
+      }
+
+      // 兜底：万一已经踩进蓝圈（服务端会屏蔽攻击），立刻沿径向走出去
+      const inZ = safeAt(meP.x, meP.y);
+      if (inZ) {
+        const oz = Math.max(1, Math.hypot(meP.x - inZ.x, meP.y - inZ.y));
+        mx = (meP.x - inZ.x) / oz + tx * BOT.strafe * 0.3;
+        my = (meP.y - inZ.y) / oz + ty * BOT.strafe * 0.3;
+      }
+
+      // 卡住脱困：移动中约 1.2s 位移不足 10px 判定卡住，叠加切向强位移（低蓝风筝也允许脱困）
+      if (smartMove && (move !== 'stand' || BOT.mpKite)) {
+        const sd = Math.hypot(meP.x - BOT.stuck.x, meP.y - BOT.stuck.y);
+        if (now - BOT.stuck.t > 1200) {
+          if (sd < 10) { BOT.strafe *= -1; BOT.unstickUntil = now + 900; }
+          BOT.stuck = { x: meP.x, y: meP.y, t: now };
+        }
+        if (now < BOT.unstickUntil) { mx += tx * BOT.strafe * 1.3; my += ty * BOT.strafe * 1.3; }
+      }
+
+      // 作战 leash：离最近圣地超过阈值就不再深追，边打边回拉，
+      // 这样低蓝时几秒就能退进保护区断仇恨回蓝（实测：跑太远会死在路上）
+      const leash = leashV;
+      const zone = zoneNow;
+      // 蓝血都健康时放开手脚追怪，否则会被拽在边界上空转、永远打不到怪
+      if (smartMove && zone && needSafe) {
+        const zd = Math.hypot(zone.x - meP.x, zone.y - meP.y);
+        if (zd > leash) {
+          const zx = (zone.x - meP.x) / zd, zy = (zone.y - meP.y) / zd;
+          mx = mx * 0.35 + zx * 0.9; my = my * 0.35 + zy * 0.9;
+        }
+      }
+
+      // 世界边界软回拉（留 80px 边距）
+      if (smartMove) {
+        if (meP.x < 80) mx += 1; else if (meP.x > WORLD.width - 80) mx -= 1;
+        if (meP.y < 80) my += 1; else if (meP.y > WORLD.height - 80) my -= 1;
+      }
+
+      // 智能技能 Q/E（按已装备招式的 CD、灵力预留、射程脉冲）；低蓝风筝时暂停，省蓝等回复
+      if (smartSkill && !BOT.mpKite) {
+        q = skillPulse('q', meP, best, now);
+        e = skillPulse('e', meP, best, now);
+      }
+      if (!BOT.mpKite && !(BOT.moveTarget && BOT.moveTarget.kind === 'drop')) botMode = '战斗';
+    } else {
+      // ③ 无战斗目标：捡掉落 > 采草药 > 随机巡逻
+      BOT.mpKite = false; // 目标消失即解除低蓝风筝，避免残留到下一场
+      const gatherD = Number($('numGatherD').value) || 900;
+      const herb = $('chkGather').checked ? nearestHerb(m, meP, gatherD) : null;
+      const freeDrop = nearestDrop(m, meP, gatherD);
+      if (freeDrop) {
+        const gx = (freeDrop.x - meP.x) / Math.max(1, freeDrop.d), gy = (freeDrop.y - meP.y) / Math.max(1, freeDrop.d);
+        mx = gx; my = gy; ax = gx; ay = gy;
+        BOT.moveTarget = { x: freeDrop.x, y: freeDrop.y, kind: 'drop' };
+        botMode = '捡掉落';
+      } else if (herb) {
+        const hx = herb.h.x - meP.x, hy = herb.h.y - meP.y;
+        const hd = Math.max(1, herb.d);
+        if (herb.d > 34) { mx = hx / hd; my = hy / hd; ax = mx; ay = my; }
+        else { mx = 0; my = 0; ax = hx / hd; ay = hy / hd; } // 到达后停下等服务端采集
+        BOT.gatherTargetId = herb.h.id;
+        BOT.moveTarget = { x: herb.h.x, y: herb.h.y, kind: 'herb' };
+        botMode = '采草';
+      } else if ($('chkPatrol').checked) {
+        // 巡逻点：到达(<40)或超时(6s)后在世界内随机选点
+        const pt = BOT.patrol;
+        if (!pt.x || now > pt.until || Math.hypot(pt.x - meP.x, pt.y - meP.y) < 40) {
+          pt.x = 120 + Math.random() * (WORLD.width - 240);
+          pt.y = 120 + Math.random() * (WORLD.height - 240);
+          pt.until = now + 6000;
+        }
+        const px = pt.x - meP.x, py = pt.y - meP.y, pd = Math.max(1, Math.hypot(px, py));
+        mx = px / pd; my = py / pd; ax = mx; ay = my;
+        BOT.moveTarget = { x: pt.x, y: pt.y, kind: 'patrol' };
+        botMode = '巡逻';
+      } else {
+        botMode = '待机';
+      }
+    }
+
+    // 归一化移动向量并记录朝向
+    const mv = norm(mx, my); mx = mv.x; my = mv.y;
+    if (ax === 0 && ay === 0) { ax = BOT.lastAx; ay = BOT.lastAy; }
+    else { const av = norm(ax, ay); ax = av.x; ay = av.y; BOT.lastAx = ax; BOT.lastAy = ay; }
+
+    BOT.mode = botMode;
+    send({ type: 'input', input: { mx, my, ax, ay, atk, q, e, r, h } });
+  }
+
+  // ---------------- 渲染 ----------------
+  let SCALE = 0.52;               // 当前绘制缩放（全局视图时会被改写）
+  const BASE_SCALE = 0.52;        // 跟随视角的默认缩放
+  let globalView = false;         // true=整张地图视野，false=跟随玩家
+  function w2s(x, y) { return { x: (x - cam.x) * SCALE + VW / 2, y: (y - cam.y) * SCALE + VH / 2 }; }
+
+  function draw(m) {
+    if (globalView) {
+      // 全局视野：相机钉在地图中心，缩放自动适配整张地图（留一点边距）
+      const W = WORLD.width || 4200, H = WORLD.height || 3200;
+      SCALE = Math.min(VW / (W + 160), VH / (H + 160));
+      cam.x = W / 2; cam.y = H / 2;
+    } else {
+      SCALE = BASE_SCALE;
+    }
+    ctx.fillStyle = '#07131a'; ctx.fillRect(0, 0, VW, VH);
+
+    ctx.strokeStyle = 'rgba(90,205,190,.06)'; ctx.lineWidth = 1;
+    const step = 200 * SCALE;
+    const ox = (-cam.x * SCALE + VW / 2) % step, oy = (-cam.y * SCALE + VH / 2) % step;
+    for (let x = ox; x < VW; x += step) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, VH); ctx.stroke(); }
+    for (let y = oy; y < VH; y += step) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(VW, y); ctx.stroke(); }
+
+    // 安全区（圣地）保护区 + 脱战盲区环（r+buffer 警戒线 ~ r+buffer+blind 外环）
+    for (const z of SAFE_ZONES) {
+      const c = w2s(z.x, z.y);
+      const rIn = z.r * SCALE;
+      // 保护区淡填充
+      ctx.fillStyle = (z.color || '#8ef0d8') + '14';
+      ctx.beginPath(); ctx.arc(c.x, c.y, rIn, 0, 7); ctx.fill();
+      ctx.strokeStyle = (z.color || '#8ef0d8') + '66'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(c.x, c.y, rIn, 0, 7); ctx.stroke();
+      // 盲区环：警戒虚线（橙）与外环虚线（蓝）
+      const rWarn = (z.r + WARD.buffer) * SCALE, rBlind = (z.r + WARD.buffer + WARD.blind) * SCALE;
+      ctx.setLineDash([6, 6]);
+      ctx.strokeStyle = 'rgba(255,190,90,.35)'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.arc(c.x, c.y, rWarn, 0, 7); ctx.stroke();
+      ctx.strokeStyle = 'rgba(120,180,255,.30)';
+      ctx.beginPath(); ctx.arc(c.x, c.y, rBlind, 0, 7); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = 'rgba(220,240,235,.55)'; ctx.font = '9px sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText(z.name || '', c.x, c.y - rIn - 4);
+    }
+
+    // 草药（走近自动采集）：绿色光点 + 光晕，当前寻路目标加亮圈
+    for (const h of (m.herbs || [])) {
+      const s = w2s(h.x, h.y);
+      if (s.x < -20 || s.x > VW + 20 || s.y < -20 || s.y > VH + 20) continue;
+      const isGather = BOT.gatherTargetId === h.id;
+      ctx.fillStyle = (h.glow || '#fff3c0') + '33';
+      ctx.beginPath(); ctx.arc(s.x, s.y, isGather ? 9 : 6, 0, 7); ctx.fill();
+      ctx.fillStyle = h.color || '#7ee8a0';
+      ctx.beginPath(); ctx.arc(s.x, s.y, isGather ? 3.6 : 2.6, 0, 7); ctx.fill();
+      if (isGather) {
+        ctx.strokeStyle = '#7ee8a0'; ctx.lineWidth = 1.6;
+        ctx.beginPath(); ctx.arc(s.x, s.y, 8, 0, 7); ctx.stroke();
+      }
+    }
+
+    // 机器人当前移动目标点（采草=绿菱形 / 巡逻=灰菱形）
+    if (BOT.on && BOT.moveTarget) {
+      const s = w2s(BOT.moveTarget.x, BOT.moveTarget.y);
+      ctx.strokeStyle = BOT.moveTarget.kind === 'herb' ? 'rgba(126,232,160,.9)'
+        : (BOT.moveTarget.kind === 'drop' ? 'rgba(255,210,122,.95)' : 'rgba(180,200,210,.7)');
+      ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.moveTo(s.x, s.y - 6); ctx.lineTo(s.x + 6, s.y); ctx.lineTo(s.x, s.y + 6); ctx.lineTo(s.x - 6, s.y); ctx.closePath(); ctx.stroke();
+    }
+
+    for (const d of (m.drops || [])) {
+      const s = w2s(d.x, d.y);
+      if (s.x < -20 || s.x > VW + 20 || s.y < -20 || s.y > VH + 20) continue;
+      ctx.fillStyle = '#ffd27a'; ctx.beginPath(); ctx.arc(s.x, s.y, 3.2, 0, 7); ctx.fill();
+    }
+
+    // 怪
+    for (const mo of (m.monsters || [])) {
+      const s = w2s(mo.x, mo.y);
+      if (s.x < -30 || s.x > VW + 30 || s.y < -30 || s.y > VH + 30) continue;
+      const rad = Math.max(4, (mo.r || 15) * SCALE);
+      ctx.fillStyle = mo.hp <= 0 ? 'rgba(120,120,120,.4)' : (mo.color || '#b05252');
+      ctx.beginPath(); ctx.arc(s.x, s.y, rad, 0, 7); ctx.fill();
+      if (mo.hp < mo.maxHp) {
+        const w = rad * 2.2;
+        ctx.fillStyle = 'rgba(0,0,0,.55)'; ctx.fillRect(s.x - w / 2, s.y - rad - 7, w, 3.5);
+        ctx.fillStyle = '#e8654f'; ctx.fillRect(s.x - w / 2, s.y - rad - 7, w * (mo.hp / mo.maxHp), 3.5);
+      }
+    }
+
+    // 玩家
+    for (const p of (m.players || [])) {
+      const s = w2s(p.x, p.y);
+      const isMe = p.id === myId;
+      ctx.fillStyle = isMe ? '#66f0d6' : (p.color || '#8fd6ff');
+      ctx.beginPath(); ctx.arc(s.x, s.y, isMe ? 6 : 5, 0, 7); ctx.fill();
+      if (isMe) {
+        ctx.strokeStyle = 'rgba(102,240,214,.5)'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(s.x, s.y, 11, 0, 7); ctx.stroke();
+      }
+      ctx.fillStyle = 'rgba(230,250,245,.8)'; ctx.font = '10px sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText(p.name || '', s.x, s.y - 12);
+    }
+
+    // 目标红圈（怪=红，玩家=橙）
+    if (BOT.on && BOT.targetId != null) {
+      let tgt = null;
+      if (BOT.targetKind === 'p') tgt = (m.players || []).find(x => x.id === BOT.targetId);
+      else tgt = (m.monsters || []).find(x => x.id === BOT.targetId);
+      if (tgt) {
+        const s = w2s(tgt.x, tgt.y);
+        const rad = Math.max(7, ((tgt.r || 15) * SCALE) + 5);
+        ctx.strokeStyle = BOT.targetKind === 'p' ? '#ffb347' : '#ff6b6b';
+        ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(s.x, s.y, rad, 0, 7); ctx.stroke();
+      }
+    }
+  }
+
+  function hud(m, p) {
+    window.__ME = p; // 调试用：CDP 可读当前玩家对象
+    if (!p) return;
+    $('tPos').textContent = `${Math.round(p.x)},${Math.round(p.y)}`;
+    $('tHp').textContent = `${p.hp}/${p.maxHp}`;
+    $('tMp').textContent = `${p.mp}/${p.maxMp}`;
+    $('tPotion').textContent = p.potions || 0;
+    $('tLv').textContent = p.level;
+    $('tSt').textContent = p.stones;
+    $('tOn').textContent = (m.players || []).length;
+    $('tKill').textContent = BOT.kills;
+    $('tPvp').textContent = BOT.pvpKills;
+    $('tDmg').textContent = BOT.dmg;
+    $('tGather').textContent = BOT.gatherCount;
+    $('tMode').textContent = !BOT.on ? '已停止' : (p.hp > 0 ? BOT.mode : '已阵亡');
+  }
+
+  // ---------------- 聊天 ----------------
+  function addChat(name, text, system, color) {
+    chatMsgs.push({ name: name || '', text: text || '', system: !!system, color: color || '' });
+    if (chatMsgs.length > 200) chatMsgs.shift();
+    renderChat();
+  }
+  function renderChat() {
+    const box = $('chatList');
+    const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 48;
+    box.innerHTML = '';
+    for (const c of chatMsgs) {
+      const d = document.createElement('div');
+      d.className = 'chat-line' + (c.system ? ' sys' : '');
+      if (c.system) { d.textContent = c.text; }
+      else {
+        const n = document.createElement('span');
+        n.className = 'cn'; n.textContent = c.name + '：';
+        if (c.color) n.style.color = c.color;
+        const t = document.createElement('span'); t.className = 'ct'; t.textContent = c.text;
+        d.appendChild(n); d.appendChild(t);
+      }
+      box.appendChild(d);
+    }
+    if (nearBottom) box.scrollTop = box.scrollHeight;
+  }
+  function sendChat() {
+    const inp = $('chatInput');
+    const text = inp.value.trim();
+    if (!text) return;
+    if (send({ type: 'chat', text })) { inp.value = ''; }
+  }
+
+  // ---------------- 商店 ----------------
+  let shopSig = '';
+  function shopSignature() {
+    if (!me) return '';
+    return [me.stones, me.charms, me.level, me.exp, me.herbs, me.potions,
+      JSON.stringify(me.herbBag || {}), JSON.stringify(me.pillBag || {}),
+      JSON.stringify(me.matBag || {}), JSON.stringify(me.equipBag || []),
+      JSON.stringify(me.learned || []), me.discipleOrder, (me.disciples || []).length, me.sect].join('|');
+  }
+  function maybeRefreshShop() {
+    if ($('pane-shop').classList.contains('active')) {
+      const sig = shopSignature();
+      if (sig !== shopSig) { shopSig = sig; renderShop(); }
+    }
+  }
+  function renderShop() {
+    if (!me) { $('shopBody').innerHTML = '<div class="empty">未连接</div>'; return; }
+    $('shopStones').textContent = me.stones;
+    $('shopCharms').textContent = me.charms || 0;
+    $('shopLevel').textContent = me.level;
+    const body = $('shopBody');
+    const h = [];
+
+    // 市场商品（welcome.shop 全量）
+    const shopKeys = Object.keys(CFG.shop || {});
+    if (shopKeys.length) {
+      h.push('<div class="sec-title">🛒 市场商品（buy）</div>');
+      for (const k of shopKeys) {
+        const c = CFG.shop[k] || {};
+        const afford = me.stones >= (c.price || 0);
+        h.push(`<div class="card"><div class="gname">${esc(c.icon || '✦')} ${esc(c.name || k)}
+          <span class="price" style="margin-left:6px">💎 ${c.price ?? '?'}</span></div>
+          <div class="gdesc">${esc(c.desc || '')}</div>
+          <div class="gfoot"><button class="sm" data-act="buy" data-item="${esc(k)}" ${afford ? '' : 'disabled'}>购买</button></div></div>`);
+      }
+    }
+
+    // 灵宠契约
+    const petKeys = Object.keys(CFG.pets || {});
+    if (petKeys.length) {
+      h.push('<div class="sec-title">🐾 灵宠契约（contract）</div>');
+      for (const t of petKeys) {
+        const c = CFG.pets[t] || {};
+        const have = (me.souls && me.souls[t]) || 0;
+        const soulOk = have >= (c.souls || 0), charmOk = (me.charms || 0) >= (c.charms || 0);
+        const owned = me.pet && me.pet.type === t;
+        const ready = soulOk && charmOk && !owned;
+        h.push(`<div class="card"><div class="gname">${esc(c.name || t)} <span class="tag2">${owned ? '已出战' : (ready ? '可契约' : '材料不足')}</span></div>
+          <div class="gdesc">${esc(c.desc || '')}<br>魂 ${have}/${c.souls || 0} · 驯兽符 ${me.charms || 0}/${c.charms || 0}</div>
+          <div class="gfoot"><button class="sm" data-act="contract" data-pet="${esc(t)}" ${ready ? '' : 'disabled'}>契约</button></div></div>`);
+      }
+    }
+
+    // 弟子招募
+    const discKeys = Object.keys(CFG.disciples || {});
+    if (discKeys.length) {
+      h.push('<div class="sec-title">🧑‍🤝‍🧑 弟子招募（recruit）</div>');
+      const full = (me.disciples || []).length >= (CFG.discipleCap || 0);
+      for (const t of discKeys) {
+        const c = CFG.disciples[t] || {};
+        const afford = me.stones >= (c.price || 0);
+        h.push(`<div class="card"><div class="gname">${esc(c.short || c.name || t)} ${esc(c.name || '')}
+          <span class="price" style="margin-left:6px">💎 ${c.price ?? '?'}</span></div>
+          <div class="gdesc">${esc(c.desc || '')} · 攻 ${Math.round((c.atkMul || 1) * 100)}% · 血 ${Math.round((c.hpMul || 1) * 100)}%</div>
+          <div class="gfoot"><button class="sm" data-act="recruit" data-tier="${esc(t)}" ${afford && !full ? '' : 'disabled'}>${full ? '门下已满' : '招募'}</button></div></div>`);
+      }
+      const roster = (me.disciples || []).map(d => esc(d.label || d.tier)).join('、');
+      h.push(`<div class="hint">门下 ${(me.disciples || []).length}/${CFG.discipleCap || 0} · 军令：${esc({ follow: '随行', attack: '出击', guard: '固守' }[me.discipleOrder] || '随行')}${roster ? ' · ' + roster : ''}</div>`);
+    }
+
+    // 功法参悟 / 已学会则装备到 E
+    const skillKeys = Object.keys(CFG.skills || {}).filter(k => CFG.skills[k] && CFG.skills[k].price);
+    if (skillKeys.length) {
+      h.push('<div class="sec-title">📖 功法秘笈（learn 参悟 / equip 装到 E）</div>');
+      for (const k of skillKeys) {
+        const sk = CFG.skills[k];
+        const learned = (me.learned || []).indexOf(k) >= 0;
+        const lvOk = me.level >= (sk.lv || 1);
+        const afford = me.stones >= (sk.price || 0);
+        const disabled = learned ? false : (!lvOk || !afford);
+        const btn = learned
+          ? `<button class="sm" data-act="equip" data-slot="e" data-skill="${esc(k)}">装备到 E</button>`
+          : `<button class="sm" data-act="learn" data-skill="${esc(k)}" ${disabled ? 'disabled' : ''}>参悟 💎${sk.price}</button>`;
+        h.push(`<div class="card"><div class="gname">${esc(sk.name || k)} <span class="tag2">${esc(sk.sect || '')} · Lv${sk.lv || 1} · 灵力${sk.mp ?? '?'}</span></div>
+          <div class="gdesc">${esc(sk.desc || '')}${learned ? ' · 已学会' : (lvOk ? '' : ' · 等级不足')}</div>
+          <div class="gfoot">${btn}</div></div>`);
+      }
+    }
+
+    // 行囊：丹药 / 灵草 / 法宝 / 辅料
+    h.push('<div class="sec-title">🎒 行囊（服用 / 穿戴 / 出售）</div>');
+    h.push('<div class="gfoot" style="margin-bottom:8px"><button class="sm danger" data-act="sellall">💰 一键售出全部（sellall）</button></div>');
+    const bag = CFG.bagInfo || {};
+    // 丹药
+    for (const cfg of (bag.pills || [])) {
+      const n = cfg.id === 'potion' ? (me.potions || 0) : ((me.pillBag || {})[cfg.id] || 0);
+      if (n <= 0) continue;
+      h.push(`<div class="card"><div class="gname">${esc(cfg.icon || '✦')} ${esc(cfg.name)} <span class="own">×${n}</span></div>
+        <div class="gdesc">${esc(cfg.desc || '')} · 售 💎${cfg.sell ?? '?'}</div>
+        <div class="gfoot">
+          <button class="sm" data-act="usepill" data-id="${esc(cfg.id)}">服用</button>
+          <button class="sm danger" data-act="sell" data-kind="pill" data-key="${esc(cfg.id)}" data-n="${n}">卖×${n}</button>
+        </div></div>`);
+    }
+    // 灵草
+    for (const k of (CFG.herbInfo.kinds || [])) {
+      const n = (me.herbBag || {})[k.id] || 0;
+      if (n <= 0) continue;
+      const price = (bag.herbSell || {})[k.id] || 10;
+      h.push(`<div class="card"><div class="gname">🌿 ${esc(k.name)} <span class="own">×${n}</span><span class="price" style="margin-left:6px">💎${price}</span></div>
+        <div class="gdesc">${esc(k.desc || '')}</div>
+        <div class="gfoot"><button class="sm danger" data-act="sell" data-kind="herb" data-key="${esc(k.id)}" data-n="${n}">卖×${n}</button></div></div>`);
+    }
+    // 法宝
+    for (const it of (me.equipBag || [])) {
+      const base = bag.equipSellBase || 20;
+      const price = base * Math.pow(2, Math.max(0, Math.min(4, it.tier || 0)));
+      h.push(`<div class="card"><div class="gname">📦 ${esc(it.name || ('法宝#' + it.uid))} <span class="own">品阶 ${it.tier ?? 0}</span></div>
+        <div class="gfoot">
+          <button class="sm" data-act="equipbag" data-uid="${it.uid}">穿戴</button>
+          <button class="sm danger" data-act="sell" data-kind="equip" data-key="${it.uid}" data-n="1">出售 💎${price}</button>
+        </div></div>`);
+    }
+    // 辅料
+    for (const m of (bag.mats || [])) {
+      const n = (me.matBag || {})[m.id] || 0;
+      if (n <= 0) continue;
+      h.push(`<div class="card"><div class="gname">${esc(m.icon || '⚗')} ${esc(m.name)} <span class="own">×${n}</span><span class="price" style="margin-left:6px">💎${m.sell ?? '?'}</span></div>
+        <div class="gfoot"><button class="sm danger" data-act="sell" data-kind="mat" data-key="${esc(m.id)}" data-n="${n}">卖×${n}</button></div></div>`);
+    }
+    // 炼丹
+    const hi = CFG.herbInfo || {};
+    const matName = (id) => { const mm = (hi.mats || []).find(x => x.id === id); return mm ? mm.name : id; };
+    if ((hi.pills || []).length) {
+      h.push('<div class="sec-title">⚗ 炼丹（herb）</div>');
+      h.push(`<div class="hint">囊中灵草 ${me.herbs || 0} 株 · 炼丹熟练度 ${me.refineSkill || 0} · 需在宗门圣地内开炉</div>`);
+      h.push('<div class="gfoot" style="margin-bottom:8px"><button class="sm" data-act="herb" data-action="eat">服用 1 株灵草</button><button class="sm" data-act="herb" data-action="refine">一键炼可成之丹</button></div>');
+      for (const c of hi.pills) {
+        const need = c.need || {}, mneed = c.mat || {};
+        const can = Object.keys(need).every(k => ((me.herbBag || {})[k] || 0) >= need[k])
+          && Object.keys(mneed).every(k => ((me.matBag || {})[k] || 0) >= mneed[k]);
+        const needTxt = Object.keys(need).map(k => {
+          const kk = (hi.kinds || []).find(x => x.id === k);
+          return `${kk ? kk.name : k} ${(me.herbBag || {})[k] || 0}/${need[k]}`;
+        }).join(' · ');
+        const matTxt = Object.keys(mneed).map(k => `${matName(k)} ${(me.matBag || {})[k] || 0}/${mneed[k]}`).join('，');
+        h.push(`<div class="card"><div class="gname">${esc(c.icon || '✦')} ${esc(c.name)} <span class="tag2">成丹率 ${Math.round((c.rate || 0.8) * 100)}%</span></div>
+          <div class="gdesc">${esc(needTxt)}${matTxt ? ' · 辅料 ' + esc(matTxt) : ''}<br>${esc(c.desc || '')}</div>
+          <div class="gfoot"><button class="sm" data-act="herb" data-action="refine:${esc(c.id)}" ${can ? '' : 'disabled'}>开炉</button></div></div>`);
+      }
+    }
+
+    // 天炉锻造
+    const fi = CFG.forgeInfo || {};
+    if (fi.maxTier != null) {
+      h.push('<div class="sec-title">🔨 圣地天炉（forge）</div>');
+      const need = fi.need || 3, maxT = fi.maxTier || 3;
+      const slots = [['weapon', '飞剑'], ['armor', '法袍'], ['charm', '玉佩']];
+      for (let t = 0; t <= maxT; t++) {
+        const count = (me.equipBag || []).filter(it => it.tier === t).length;
+        const ready = count >= need;
+        h.push(`<div class="card"><div class="gname">${['凡品', '良品', '上品', '极品'][t] || ('品阶' + t)} → ${['良品', '上品', '极品', '仙品'][t + 1] || '更高'}
+          <span class="own" style="margin-left:6px">${count}/${need} 件</span></div>
+          <div class="gfoot">${slots.map(([s, nm]) => `<button class="sm" data-act="forge" data-tier="${t}" data-slot="${s}" ${ready ? '' : 'disabled'}>炼${nm}</button>`).join('')}</div></div>`);
+      }
+    }
+
+    body.innerHTML = h.join('') || '<div class="empty">商店数据为空（可能尚未收到 welcome）</div>';
+  }
+
+  function handleShopAct(b) {
+    const act = b.dataset.act;
+    if (act === 'buy') return send({ type: 'buy', item: b.dataset.item });
+    if (act === 'sell') return send({ type: 'sell', kind: b.dataset.kind, key: b.dataset.key, n: Number(b.dataset.n) || 1 });
+    if (act === 'sellall') return send({ type: 'sellall' });
+    if (act === 'equipbag') return send({ type: 'equipbag', uid: Number(b.dataset.uid) });
+    if (act === 'usepill') return send({ type: 'usepill', id: b.dataset.id });
+    if (act === 'recruit') return send({ type: 'recruit', tier: b.dataset.tier });
+    if (act === 'contract') return send({ type: 'contract', petType: b.dataset.pet });
+    if (act === 'learn') return send({ type: 'learn', skill: b.dataset.skill });
+    if (act === 'equip') return send({ type: 'equip', slot: b.dataset.slot || 'e', skill: b.dataset.skill });
+    if (act === 'forge') return send({ type: 'forge', tier: Number(b.dataset.tier), slot: b.dataset.slot });
+    if (act === 'herb') return send({ type: 'herb', action: b.dataset.action });
+  }
+
+  // ---------------- 宗门 ----------------
+  function relState(s) {
+    if (!politics || !me) return 'peace';
+    const key = [me.sect, s].sort().join(':');
+    return ((politics.rel || {})[key] || {}).state || 'peace';
+  }
+  // 宗门配置可能是对象 {name,color,advanced}，也可能是纯字符串，统一兼容
+  function sectInfo(s) {
+    const v = (CFG.sects || {})[s];
+    if (v && typeof v === 'object') return { name: v.name || s, color: v.color || '#a9c2bd', advanced: !!v.advanced };
+    return { name: v || s, color: '#a9c2bd', advanced: false };
+  }
+  function renderSect() {
+    const body = $('sectBody');
+    if (!me) { body.innerHTML = '<div class="empty">未连接</div>'; return; }
+    const h = [];
+    const mine = me.sect;
+    const mySect = sectInfo(mine);
+    const leader = (politics && politics.leaders && politics.leaders[mine]) || null;
+    const isLeader = !!(leader && leader.id === myId);
+    const treasury = (politics && politics.treasury && politics.treasury[mine]) || 0;
+    const owned = ((politics && politics.zones) || []).filter(z => z.owner === mine).length;
+    const salCd = politics && politics.salaryCd ? Math.max(0, politics.salaryCd - ((politics.now || Date.now()) - ((politics.salaries || {})[mine] || {}).at || 0)) : 0;
+
+    h.push('<div class="sec-title">🏯 我的宗门</div>');
+    h.push(`<div class="card"><div class="gname" style="color:${esc(mySect.color || '#8ef0d8')}">${esc(mySect.name || mine)}</div>
+      <div class="gdesc">${isLeader ? '👑 你正是本宗宗主' : '宗主：' + esc(leader ? leader.name : '空缺')} · 库房 💎${treasury} · 辖圣地 ${owned} 处</div>
+      <div class="gfoot">${isLeader ? `<button class="sm" data-act="salary" ${salCd > 0 ? 'disabled' : ''}>${salCd > 0 ? '俸禄冷却 ' + Math.ceil(salCd / 1000) + 's' : '开库放粮（salary）'}</button>` : '<span class="tag2">非宗主，无法开库/外交</span>'}</div></div>`);
+
+    // 求盟提案
+    const props = (politics && politics.proposals) || {};
+    for (const k in props) {
+      const p = props[k];
+      if (p.to !== mine) continue;
+      h.push(`<div class="card"><div class="gname">📜 ${esc(p.from)} 宗遣使求盟</div>
+        <div class="gfoot">${isLeader ? `<button class="sm" data-act="diplo" data-action="accept" data-target="${esc(p.from)}">应允</button>
+        <button class="sm danger" data-act="diplo" data-action="reject" data-target="${esc(p.from)}">婉拒</button>` : '<span class="tag2">待宗主决断</span>'}</div></div>`);
+    }
+
+    // 基础五宗：关系 + 外交（仅宗主）+ 叛投
+    const BASE_SECTS = ['jin', 'mu', 'shui', 'huo', 'tu'];
+    h.push('<div class="sec-title">⚔ 五行诸宗（外交 / 叛投）</div>');
+    for (const s of BASE_SECTS) {
+      if (s === mine) continue;
+      const c = sectInfo(s);
+      const l = (politics && politics.leaders && politics.leaders[s]) || null;
+      const rel = relState(s);
+      const relTxt = { war: '交战', ally: '同盟', peace: '中立' }[rel] || '中立';
+      h.push(`<div class="card"><div class="gname" style="color:${esc(c.color)}">${esc(c.name)}
+        <span class="tag2 ${rel}" style="margin-left:6px">${relTxt}</span></div>
+        <div class="gdesc">宗主：${l ? '👑 ' + esc(l.name) + ' Lv.' + (l.level || '?') : '空缺'}</div>
+        <div class="gfoot">
+          ${isLeader ? `<button class="sm" data-act="diplo" data-action="ally" data-target="${esc(s)}">求盟</button>
+          <button class="sm danger" data-act="diplo" data-action="war" data-target="${esc(s)}">宣战</button>
+          <button class="sm" data-act="diplo" data-action="peace" data-target="${esc(s)}">休战</button>` : ''}
+          <button class="sm danger" data-act="defect" data-sect="${esc(s)}">叛投</button>
+        </div></div>`);
+    }
+    // 进阶宗门（dou/hun/xue/du）：原版面板仅展示，需试炼/加入，不开放外交按钮
+    const adv = Object.keys(CFG.sects || {}).filter(s => !BASE_SECTS.includes(s) && s !== mine);
+    if (adv.length) {
+      h.push('<div class="sec-title">🌟 进阶宗门（展示）</div>');
+      for (const s of adv) {
+        const c = sectInfo(s);
+        const l = (politics && politics.leaders && politics.leaders[s]) || null;
+        h.push(`<div class="card"><div class="gname" style="color:${esc(c.color)}">${esc(c.name)}<span class="tag2" style="margin-left:6px">进阶</span></div>
+          <div class="gdesc">宗主：${l ? '👑 ' + esc(l.name) + ' Lv.' + (l.level || '?') : '空缺'} · 需通过宗门试炼加入</div></div>`);
+      }
+    }
+
+    // 宗主争霸 / 押注 / 观战
+    const a = politics && politics.arena;
+    h.push('<div class="sec-title">🏟 宗主争霸（spectate / bet）</div>');
+    if (!a) {
+      h.push('<div class="card"><div class="gdesc">当前无争霸对局。</div></div>');
+    } else {
+      const phaseTxt = { countdown: '倒计时', fight: '开战中', ended: '已结束' }[a.phase] || a.phase;
+      h.push(`<div class="card"><div class="gname">${phaseTxt} · 奖池 💎${a.pool || 0} · 在场 ${(a.alive || []).length} 人</div>
+        <div class="gfoot"><button class="sm" data-act="spectate">${me.spectate ? '退出观战' : '观战（spectate）'}</button></div></div>`);
+      for (const id of (a.parts || [])) {
+        const p = (state && state.players || []).find(q => q.id === id);
+        const nm = p ? p.name : ((politics.leaders || {})[Object.keys(politics.leaders || {}).find(s => politics.leaders[s].id === id)] || {}).name || ('#' + id);
+        h.push(`<div class="card"><div class="gname">${esc(nm)}</div>
+          <div class="gfoot"><input type="number" class="bet-amt" data-id="${id}" value="50" min="20" style="width:80px">
+          <button class="sm" data-act="bet" data-id="${id}">押注</button></div></div>`);
+      }
+    }
+
+    h.push('<div class="hint">叛投会触发旧宗追杀令且弟子可能倒戈；外交（求盟/宣战/休战）仅宗主可操作。所有操作均为正常协议命令，服务端会自行校验权限与冷却。</div>');
+    body.innerHTML = h.join('');
+  }
+  function handleSectAct(b) {
+    const act = b.dataset.act;
+    if (act === 'defect') return send({ type: 'defect', sect: b.dataset.sect });
+    if (act === 'diplo') return send({ type: 'diplo', action: b.dataset.action, target: b.dataset.target });
+    if (act === 'salary') return send({ type: 'salary' });
+    if (act === 'order') return send({ type: 'order' });
+    if (act === 'spectate') return send({ type: 'spectate' });
+    if (act === 'bet') {
+      const inp = document.querySelector(`.bet-amt[data-id="${b.dataset.id}"]`);
+      const amount = Number(inp ? inp.value : 50) || 50;
+      return send({ type: 'bet', on: Number(b.dataset.id), amount });
+    }
+  }
+
+  // ---------------- 标签页切换 ----------------
+  document.querySelectorAll('.tabbar button').forEach(btn => {
+    if (!btn.dataset.tab) return; // 折叠按钮不是标签页，交给它自己的处理器
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.tabbar button').forEach(x => x.classList.remove('active'));
+      document.querySelectorAll('.pane').forEach(x => x.classList.remove('active'));
+      btn.classList.add('active');
+      $('pane-' + btn.dataset.tab).classList.add('active');
+      if (btn.dataset.tab === 'shop') renderShop();
+      if (btn.dataset.tab === 'sect') renderSect();
+      if (btn.dataset.tab === 'chat') renderChat();
+    });
+  });
+
+  // ---------------- 交互绑定 ----------------
+  $('btnConn').onclick = connect;
+  $('btnRun').onclick = () => {
+    BOT.on = !BOT.on;
+    $('btnRun').textContent = BOT.on ? '停止自动战斗' : '开始自动战斗';
+    $('btnRun').classList.toggle('on', BOT.on);
+    if (BOT.on) { resetBotRuntime(); BOT.mode = '待机'; }
+    else { BOT.mode = '已停止'; BOT.moveTarget = null; }
+    toast(BOT.on ? '自动战斗启动' : '自动战斗停止');
+  };
+
+  // 手动按住瞄准
+  let aiming = false;
+  function aimLoop() {
+    if (aiming && ws && ws.readyState === 1) send({ type: 'input', input: { ...Z, atk: true } });
+    requestAnimationFrame(aimLoop);
+  }
+  $('btnAim').addEventListener('pointerdown', (e) => { e.preventDefault(); aiming = true; $('btnAim').classList.add('on'); });
+  const stopAim = () => { aiming = false; $('btnAim').classList.remove('on'); };
+  $('btnAim').addEventListener('pointerup', stopAim);
+  $('btnAim').addEventListener('pointerleave', stopAim);
+
+  // 聊天
+  $('btnChatSend').onclick = sendChat;
+  $('chatInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') sendChat(); });
+
+  // 商店 / 宗门 事件委托
+  $('shopBody').addEventListener('click', (e) => { const b = e.target.closest('[data-act]'); if (b) handleShopAct(b); });
+  $('sectBody').addEventListener('click', (e) => { const b = e.target.closest('[data-act]'); if (b) handleSectAct(b); });
+  $('btnShopRefresh').onclick = renderShop;
+  $('btnSectRefresh').onclick = renderSect;
+  $('btnOrder').onclick = () => send({ type: 'order' });
+  $('btnSpectate').onclick = () => send({ type: 'spectate' });
+
+  // 宗门面板每秒刷新冷却/争霸倒计时（仅在该标签页激活时）
+  setInterval(() => {
+    if (!$('pane-sect').classList.contains('active')) return;
+    // 正在输入押注金额时不要整表重绘，避免清空已输入内容
+    const ae = document.activeElement;
+    if (ae && $('sectBody').contains(ae)) return;
+    renderSect();
+  }, 1000);
+
+  // 面板收起 / 全局视图
+  $('btnFold').onclick = () => {
+    const c = $('sheet').classList.toggle('collapsed');
+    $('btnFold').textContent = c ? '⌃' : '⌄';
+    $('btnFold').title = c ? '展开面板' : '收起面板，露出整块画面';
+  };
+  $('btnView').onclick = () => {
+    globalView = !globalView;
+    $('btnView').textContent = globalView ? '跟随' : '全局';
+    $('btnView').classList.toggle('on', globalView);
+    toast(globalView ? '全局视图：整张地图（相机不跟随）' : '已切回跟随视角');
+  };
+
+  resize();
+  requestAnimationFrame(aimLoop);
+  window.addEventListener('resize', resize);
+
+  // 调试：?auto=1 自动连接，&run=1 自动开机器人
+  const qs = new URLSearchParams(location.search);
+  if (qs.get('auto') === '1') {
+    setTimeout(() => {
+      connect();
+      // run=1：等按钮真正可用（连接成功后才解禁）再点；握手慢时固定延时容易永久错过，这里持续重试
+      if (qs.get('run') === '1') {
+        let tries = 0;
+        const tick = setInterval(() => {
+          if (!$('btnRun').disabled) {
+            if (!BOT.on) $('btnRun').click();   // 按钮是开关，只在未启动时点一次
+            clearInterval(tick);
+          } else if (++tries > 40) clearInterval(tick); // 最多等 20s
+        }, 500);
+      }
+    }, 400);
+  }
+})();
+</script>
+</body>
+</html>
