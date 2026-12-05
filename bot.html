@@ -243,6 +243,14 @@
         <input id="numLeash" type="number" value="900" min="180" max="1600" step="20">
         <span style="color:#7d9490;font-size:12px">px 离圣地太远就回拉（保证低蓝能几秒退进保护区）</span>
       </div>
+      <div class="row">
+        <label>蓝区间隙</label>
+        <input id="numZoneGap" type="number" value="120" min="0" max="400" step="10">
+        <span style="color:#7d9490;font-size:12px">px 战斗时不许贴到蓝圈这么近（超了直接冲出圈外打）</span>
+        <label>撤退血线</label>
+        <input id="numRetreatHp" type="number" value="30" min="0" max="90" step="5">
+        <span style="color:#7d9490;font-size:12px">% 低于此血线放弃战斗，突围回宗门中心站桩</span>
+      </div>
 
       <div class="hint">
         机器人只发送合法 input（方向/朝向/动作开关），不修改任何数值。<br>
@@ -342,7 +350,8 @@
     strafe: 1, strafeFlipAt: 0,
     stuck: { x: 0, y: 0, t: 0 }, unstickUntil: 0,
     patrol: { x: 0, y: 0, until: 0 }, lastAx: 1, lastAy: 0,
-    mpKite: false, pillNext: 0, potionCount: 0
+    mpKite: false, pillNext: 0, potionCount: 0,
+    recover: false, zoneAlert: false // recover=撤退回中心站桩中；zoneAlert=已进蓝圈禁区带（迟滞标记）
   };
   const Z = { mx: 0, my: 0, ax: 1, ay: 0, atk: false, q: false, e: false, r: false, h: false };
 
@@ -353,6 +362,7 @@
     BOT.strafe = 1; BOT.strafeFlipAt = 0; BOT.stuck = { x: 0, y: 0, t: 0 }; BOT.unstickUntil = 0;
     BOT.patrol = { x: 0, y: 0, until: 0 };
     BOT.mpKite = false; BOT.pillNext = 0; // 低蓝风筝态与嗑药节流重置；potionCount 累计保留
+    BOT.recover = false; BOT.zoneAlert = false; // 撤退站桩态 / 贴蓝圈告警态（都带迟滞）
   }
 
   // ---------------- 工具 ----------------
@@ -474,6 +484,7 @@
   // ---------------- 每帧 ----------------
   function onState(m) {
     window.__S = m; // 调试用：控制台 / CDP 可直接读最近一帧服务端状态（不参与任何逻辑）
+    window.__BOT = BOT; // 调试用：机器人运行态（模式/撤退标记），只读，不参与逻辑
     const list = m.players || [];
     const mine = list.find(p => p.id === myId);
     if (mine) me = mine;
@@ -591,8 +602,30 @@
     return best;
   }
 
-  function skillPulse(key, meP, target, now) {
-    const id = meP.skills && meP.skills[key];
+  // 突围方向：从蓝圈边上被围住时，在 8 个方向里挑一个“离蓝心更远 + 附近怪更少”的方向
+  // 返回单位向量 {x,y}；smart=false 时退化为纯径向向外
+  function escapeDir(m, p, z, smart) {
+    const sz = Math.max(1, Math.hypot(p.x - z.x, p.y - z.y));
+    const ox = (p.x - z.x) / sz, oy = (p.y - z.y) / sz;    // 指向圈外
+    if (smart === false) return { x: ox, y: oy };
+    let bx = ox, by = oy, bs = -1e9;
+    for (let i = 0; i < 8; i++) {
+      const a = i * Math.PI / 4, dx = Math.cos(a), dy = Math.sin(a);
+      const px = p.x + dx * 220, py = p.y + dy * 220;      // 试探落点（约 0.6~1 秒的位置）
+      const gain = Math.hypot(px - z.x, py - z.y) - sz;    // 远离蓝心的收益
+      let crowd = 0;
+      for (const mo of (m.monsters || [])) {
+        const dm = Math.hypot(mo.x - px, mo.y - py);
+        if (dm < 170) crowd += (170 - dm) / 170;           // 怪越靠近落点越扣分
+      }
+      const align = dx * ox + dy * oy;                     // 与“圈外”方向的一致度
+      const score = gain * 0.45 + align * 60 - crowd * 120;
+      if (score > bs) { bs = score; bx = dx; by = dy; }
+    }
+    return { x: bx, y: by };
+  }
+
+  function skillPulse(key, meP, target, now) {    const id = meP.skills && meP.skills[key];
     if (!id) return false;
     const sk = CFG.skills[id] || {};
     const cd = (sk.cd || (key === 'q' ? 2 : 5)) * 1000;
@@ -680,14 +713,78 @@
     // 是否处于“需要贴着圣地打”的保守状态：撤退中、灵力没满、或血偏低
     const needSafe = BOT.mpKite || mpPct < mpRecover || hpPct < 60;
 
-    // ① 最高优先级：自动踏出盲区（安全区外圈脱战环，径向远离圣地中心）
-    // 但“正要回拉靠近圣地”（超出 leash）或“低蓝撤退”时不执行，否则两股力互相打架、来回抖动
+    // ① 最高优先级：撤退 / 站桩恢复
+    // 血跌破「撤退血线」或低蓝，就放弃缠斗，直接冲向最近宗门“正中心”并停在那儿，
+    // 不在“中心 ↔ 黄圈（盲区环）”之间来回蹭——那样既回不了血，又会反复被拉进战斗。
+    // 撤离带迟滞：血回到 撤退血线+15% 且蓝回到「回满」才解除，避免刚回一点又冲出去。
+    const retreatHp = Number($('numRetreatHp').value) || 30;
+    const retreatExitHp = Math.min(95, retreatHp + 15); // 解除线（上限 95%，防止血线设太高永远出不来）
+    if (!BOT.recover && (BOT.mpKite || hpPct < retreatHp)) BOT.recover = true;
+    else if (BOT.recover && hpPct >= retreatExitHp && mpPct >= mpRecover) BOT.recover = false;
+
     const zoneNow = nearestZone(meP);
     const leashV = Number($('numLeash').value) || 420;
     const pullBack = $('chkSmartMove').checked && needSafe && zoneNow &&
       Math.hypot(zoneNow.x - meP.x, zoneNow.y - meP.y) > leashV;
-    const blindZ = (!pullBack && !BOT.mpKite && !best && $('chkLeaveBlind').checked) ? inBlind(meP) : null;
-    if (blindZ) {
+
+    if (BOT.recover && $('chkSmartMove').checked) {
+      atk = false; q = false; e = false; // 只管跑/回血，不还手，省蓝也避免重新拉仇恨
+      if (zoneNow) {
+        const zd = Math.hypot(zoneNow.x - meP.x, zoneNow.y - meP.y);
+        if (zd <= 26) {
+          mx = 0; my = 0;                       // 已到中心：站桩等回复
+          botMode = '站桩恢复';
+        } else {
+          // 突围：直线冲中心，不切线、不磨边；被 3 只以上怪贴脸围住才换个方向硬挤
+          let gx = (zoneNow.x - meP.x) / Math.max(1, zd);
+          let gy = (zoneNow.y - meP.y) / Math.max(1, zd);
+          let crowd = 0;
+          for (const mo of (m.monsters || [])) {
+            if (Math.hypot(mo.x - meP.x, mo.y - meP.y) < 140) crowd++;
+          }
+          if (crowd >= 3) {
+            const esc = escapeDir(m, meP, zoneNow);
+            gx = gx * 0.5 + esc.x; gy = gy * 0.5 + esc.y;
+          }
+          mx = gx; my = gy;
+          botMode = zd <= zoneNow.r ? '进宗派内撤' : '突围回宗门';
+        }
+        BOT.moveTarget = { x: zoneNow.x, y: zoneNow.y, kind: 'home' };
+      } else {
+        // 附近没有宗门：朝怪最少的方向跑开，跑出空场后原地站桩
+        let crowd = 0;
+        for (const mo of (m.monsters || [])) if (Math.hypot(mo.x - meP.x, mo.y - meP.y) < 220) crowd++;
+        if (crowd === 0) { mx = 0; my = 0; botMode = '站桩恢复'; }
+        else { const esc = escapeDir(m, meP, { x: meP.x - 1, y: meP.y }, true); mx = -esc.x; my = -esc.y; botMode = '撤离怪群'; }
+      }
+      ax = mx; ay = my;
+    } else if ((() => {
+      // ② 蓝圈禁区带：只在「正在交战」或「已经踩进圈里」时启动，
+      // 免得没事干的时候连圈边的草药/掉落都不去捡
+      const gap = Number($('numZoneGap').value) || 120;
+      if (!zoneNow) { BOT.zoneAlert = false; return false; }
+      const zd = Math.hypot(meP.x - zoneNow.x, meP.y - zoneNow.y);
+      const insideNow = !!safeAt(meP.x, meP.y);
+      if (!BOT.zoneAlert && (best || insideNow) && zd < zoneNow.r + gap) BOT.zoneAlert = true;
+      else if (BOT.zoneAlert && zd > zoneNow.r + gap + 70) BOT.zoneAlert = false;
+      return BOT.zoneAlert;
+    })()) {
+      // 已在圈内 = 服务端屏蔽攻击，必须径向硬冲出去；在带内 = 朝“圈外 + 怪少”的方向冲出去
+      const inside = safeAt(meP.x, meP.y);
+      const dir = inside
+        ? (() => { const d = Math.max(1, Math.hypot(meP.x - inside.x, meP.y - inside.y)); return { x: (meP.x - inside.x) / d, y: (meP.y - inside.y) / d }; })()
+        : escapeDir(m, meP, zoneNow);
+      mx = dir.x; my = dir.y; ax = mx; ay = my;
+      // 已经在圈外、目标够得着就顺手打，不耽误输出；圈内一律不打
+      if (best && !inside) {
+        const d = Math.hypot(best.x - meP.x, best.y - meP.y);
+        atk = d <= range;
+        BOT.targetId = best.id; BOT.targetKind = best.kind;
+      }
+      botMode = inside ? '冲出蓝圈' : '拉出蓝圈带';
+    } else if ((() => $('chkLeaveBlind').checked && !pullBack && !best && inBlind(meP))()) {
+      // ③ 自动踏出盲区（安全区外圈脱战环，径向远离圣地中心）
+      const blindZ = inBlind(meP);
       const d = Math.max(1, Math.hypot(meP.x - blindZ.x, meP.y - blindZ.y));
       const ox = (meP.x - blindZ.x) / d, oy = (meP.y - blindZ.y) / d; // 径向向外
       if ($('chkSmartMove').checked) {
