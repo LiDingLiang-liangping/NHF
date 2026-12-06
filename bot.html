@@ -666,6 +666,21 @@
         if (rr && rr.danger) continue;     // 所在分区整体太强 → 整个区都不去（要打就用「锁定目标」强锁）
         out.push({ kind: 'm', id: mo.id, x: mo.x, y: mo.y, hp: mo.hp, maxHp: mo.maxHp, name: mo.name || '妖', lv: mo.level, el: mo.element });
       }
+      // 兜底：整张地图都被「区域回避」挡掉时（比如停在等级断层上），退而只打等级本身安全的怪，
+      // 优先挑中位等级最低的那个区，避免原地待机连经验都不涨
+      if (!out.length) {
+        let pickKey = null, pickMid = Infinity;
+        for (const k in rst) {
+          const s = rst[k];
+          if (s.n > 0 && s.mid < pickMid) { pickMid = s.mid; pickKey = k; }
+        }
+        for (const mo of (m.monsters || [])) {
+          if (mo.hp <= 0 || tooStrong(mo, meP)) continue;
+          if (regionKeyOf(mo) !== pickKey) continue;
+          out.push({ kind: 'm', id: mo.id, x: mo.x, y: mo.y, hp: mo.hp, maxHp: mo.maxHp, name: mo.name || '妖', lv: mo.level, el: mo.element });
+        }
+        if (out.length) BOT.regionFallback = true;   // 用了兜底 → 别再触发“撤出危险区”，否则站着不动没经验
+      }
     }
     if (scope !== 'monster') {
       const hostile = $('chkHostile').checked;
@@ -760,7 +775,12 @@
       s.max = s.lv[s.lv.length - 1] || 0;
       s.mid = s.lv[Math.floor(s.lv.length * 0.5)] || 0;
       s.mainEl = Object.keys(s.el).sort((a, b) => s.el[b] - s.el[a])[0] || '';
-      s.danger = $('chkRegionAvoid').checked && s.n > 0 && s.mid > myLv + gap;
+      // 带迟滞：刚够卡线就进/出会来回抖（怪物生死会让中位等级跳 1~2 级），
+      // 进入按“中位 > 我+区域等级差”，退出要再多赚 3 级余量才解禁
+      const was = !!(BOT.regionDanger || {})[k];
+      s.danger = $('chkRegionAvoid').checked && s.n > 0 &&
+        (was ? s.mid > myLv + gap - 3 : s.mid > myLv + gap);
+      (BOT.regionDanger || (BOT.regionDanger = {}))[k] = s.danger;
     }
     return st;
   }
@@ -835,10 +855,13 @@
     const now = Date.now();
     // 分区统计先算：候选过滤（整区太强）与“撤出危险区”都要用
     BOT.regionStat = regionStats(m, meP);
+    BOT.regionFallback = false;   // 每个 tick 先清，candidates 里真用到“最低区兜底”再置 true
     const ms = candidates(m, meP);
 
     // 选目标（沿用 最近 / 血最少 / 血最多；再叠加五行克制偏好）
-    let best = null, bestVal = Infinity;
+    // 追击半径：600px 内还有目标就优先，避免为了远处一只怪横穿半张地图（实测出现过 1000+px 的长追）
+    const CHASE_R = 600;
+    let best = null, bestVal = Infinity, nearBest = null, nearVal = Infinity;
     const mode = $('selTarget').value;
     const myEl = meP.sect || 'jin';
     const prefElem = $('chkElemCounter').checked;
@@ -851,7 +874,9 @@
         else if (rel === 'lose') v *= 1.8;   // 它克我：除非很近，否则先放一边
       }
       if (v < bestVal) { bestVal = v; best = t; }
+      if (d <= CHASE_R && v < nearVal) { nearVal = v; nearBest = t; }
     }
+    if (nearBest) best = nearBest;         // 半径内能打就打近的
 
     const move = $('selMove').value;
     const range = Number($('numRange').value) || 70;
@@ -969,6 +994,7 @@
       // ①.5 撤出危险区：身处“中位等级就比我高一大截”的分区时，不打怪，直奔最近圣地中心
       // （整区太强、五行也常常不相克，硬留只会送经验；想进去打就用画布锁定目标强进）
       if (!$('chkRegionAvoid').checked) return false;
+      if (BOT.regionFallback) return false;             // 已启用“最低区兜底”，就地打安全怪
       if (BOT.forced) return false;                    // 手动锁定目标时按锁定来
       const rs = (BOT.regionStat || {})[regionOfPoint(meP)];
       return !!(rs && rs.danger);
