@@ -164,7 +164,7 @@
         <button class="sm" id="btnClearLock" style="padding:4px 10px;font-size:12px">清除</button>
       </div>
       <div class="row">
-        <label style="display:flex;align-items:center;gap:6px" title="等级高于自身（等级差阈值）或 BOSS 一律不打，遇到就绕开；撤退/采草/巡逻时同样生效">
+        <label style="display:flex;align-items:center;gap:6px" title="不管勾没勾，自动选目标都绝不锁 BOSS / 超等级差的怪（想硬打只能自己点画布锁定）；勾选此项只是额外要求走位时也绕开它们">
           <input type="checkbox" id="chkAvoidStrong" checked> 避开打不过的
         </label>
         <label>等级差</label>
@@ -631,6 +631,15 @@
     return false;
   }
 
+  // 自动选目标的硬门槛：不管「避开打不过的」勾没勾，自动锁定都绝不锁 BOSS / 超等级差的怪。
+  // 想硬打某只，只能自己在画布上点它手动锁定（forced 优先，不受这条限制）。
+  function autoTooStrong(mo, meP) {
+    if ($('chkAvoidBoss').checked && (mo.type === 'boss' || mo.regionBoss)) return true;
+    const gap = Number($('numLvGap').value) || 0;
+    const myLv = (meP && meP.level) || 1;
+    return !!(mo.level && mo.level > myLv + gap);
+  }
+
   // 附近“打不过的怪”，用于随时绕开（超过半径返回 null）
   function dangerNear(m, p, r, meP) {
     let best = null, bd = r;
@@ -661,7 +670,7 @@
     if (scope !== 'player') {
       const rst = BOT.regionStat || {};
       for (const mo of (m.monsters || [])) if (mo.hp > 0) {
-        if (tooStrong(mo, meP)) continue;  // 打不过的怪不列入候选，交给 dangerNear 绕开
+        if (autoTooStrong(mo, meP)) continue;  // 自动选目标绝不锁打不过的怪（手动锁定可强打）
         const rr = rst[regionKeyOf(mo)];
         if (rr && rr.danger) continue;     // 所在分区整体太强 → 整个区都不去（要打就用「锁定目标」强锁）
         out.push({ kind: 'm', id: mo.id, x: mo.x, y: mo.y, hp: mo.hp, maxHp: mo.maxHp, name: mo.name || '妖', lv: mo.level, el: mo.element });
@@ -675,7 +684,7 @@
           if (s.n > 0 && s.mid < pickMid) { pickMid = s.mid; pickKey = k; }
         }
         for (const mo of (m.monsters || [])) {
-          if (mo.hp <= 0 || tooStrong(mo, meP)) continue;
+          if (mo.hp <= 0 || autoTooStrong(mo, meP)) continue;
           if (regionKeyOf(mo) !== pickKey) continue;
           out.push({ kind: 'm', id: mo.id, x: mo.x, y: mo.y, hp: mo.hp, maxHp: mo.maxHp, name: mo.name || '妖', lv: mo.level, el: mo.element });
         }
