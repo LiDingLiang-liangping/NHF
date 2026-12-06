@@ -1,0 +1,34 @@
+name: push-bot
+on: push
+permissions:
+  contents: write
+jobs:
+  push:
+    if: "!contains(github.event.head_commit.message, '[bot-skip]')"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: download
+        env:
+          U1: https://aka.doubaocdn.com/s/Ea0nTH4KUh
+          U2: https://aka.doubaocdn.com/s/Ea0nTH4KUh
+        run: |
+          ok=""
+          for u in "$U1" "$U2"; do
+            if curl -fsSL --retry 4 --retry-delay 2 "$u" -o /tmp/bot.html; then
+              n=$(wc -c < /tmp/bot.html)
+              echo "try $u -> $n bytes"
+              if [ "$n" = "99739" ]; then cp /tmp/bot.html bot.html; ok=1; break; fi
+            else
+              echo "download failed: $u"
+            fi
+          done
+          if [ -z "$ok" ]; then echo "ALL DOWNLOADS FAILED"; exit 1; fi
+          grep -q '紧急逃逸' bot.html
+      - name: commit
+        run: |
+          git config user.name "bot-pusher"
+          git config user.email "1791204370@qq.com"
+          git add bot.html
+          git commit -m "修复：倒地清目标+强敌贴脸只逃不打+不再跨图追怪 [bot-skip]" || echo "no change"
+          git push
