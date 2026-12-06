@@ -1,0 +1,24 @@
+name: push-bot
+on: push
+permissions:
+  contents: write
+jobs:
+  push:
+    if: "!contains(github.event.head_commit.message, '[bot-skip]')"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: download
+        run: |
+          curl -sL "https://aka.doubaocdn.com/s/FYr2g4lJUU" -o bot.html
+          echo "size=$(wc -c < bot.html) md5=$(md5sum bot.html | cut -d' ' -f1)"
+          test "$(wc -c < bot.html)" = "96391"
+          grep -q 'chkRegionAvoid' bot.html
+          grep -q 'elemRel' bot.html
+      - name: commit
+        run: |
+          git config user.name "bot-pusher"
+          git config user.email "1791204370@qq.com"
+          git add bot.html
+          git commit -m "更新 bot.html：区域等级回避 + 五行克制偏好 [bot-skip]" || echo "no change"
+          git push
