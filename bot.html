@@ -270,6 +270,11 @@
         <input id="numStandClear" type="number" value="260" min="60" max="800" step="20">
         <span style="color:#7d9490;font-size:12px">px 内还有怪就不站桩（会边退边等）</span>
       </div>
+      <div class="row">
+        <label>捡尸半径</label>
+        <input id="numCorpseRange" type="number" value="700" min="100" max="3000" step="50">
+        <span style="color:#7d9490;font-size:12px">px 死亡点比这更远就放弃回头捡；路上遇到打不过的怪也放弃（60 秒后再试）</span>
+      </div>
 
       <div class="hint">
         机器人只发送合法 input（方向/朝向/动作开关），不修改任何数值。<br>
@@ -371,7 +376,7 @@
     patrol: { x: 0, y: 0, until: 0 }, lastAx: 1, lastAy: 0,
     mpKite: false, pillNext: 0, potionCount: 0,
     recover: false, zoneAlert: false, // recover=撤退回中心站桩中；zoneAlert=已进蓝圈禁区带（迟滞标记）
-    dying: false, corpse: null, // dying=当前处于倒地复活中；corpse={x,y,until}=上次阵亡点，复活后回去捡掉落
+    dying: false, corpse: null, corpseSkipUntil: 0, // dying=当前处于倒地复活中；corpse={x,y,until}=上次阵亡点，复活后回去捡掉落；corpseSkipUntil=放弃回访的冷却截止时间
     forced: null, arenaPvp: false, prevScope: null // forced=手动锁定的目标 {kind,id,name}；arenaPvp=擂台自动 PvP 状态
   };
   const Z = { mx: 0, my: 0, ax: 1, ay: 0, atk: false, q: false, e: false, r: false, h: false };
@@ -384,7 +389,7 @@
     BOT.patrol = { x: 0, y: 0, until: 0 };
     BOT.mpKite = false; BOT.pillNext = 0; // 低蓝风筝态与嗑药节流重置；potionCount 累计保留
     BOT.recover = false; BOT.zoneAlert = false; // 撤退站桩态 / 贴蓝圈告警态（都带迟滞）
-    BOT.dying = false; BOT.corpse = null;       // 倒地标记 / 上次死亡点（换号或重连不继承）
+    BOT.dying = false; BOT.corpse = null; BOT.corpseSkipUntil = 0; // 倒地标记 / 上次死亡点 / 放弃冷却（换号或重连不继承）
     BOT.forced = null;                          // 手动锁定目标（重连清空）
   }
 
@@ -579,7 +584,10 @@
       const downNow = !!(me.down || me.hp <= 0);
       if (downNow && !BOT.dying) {
         BOT.dying = true;
+        // 上一次捡尸还没走完就又死了 ⇒ 说明这条路打不过，先冷却 45 秒再去，避免送死循环
+        const retrying = BOT.corpse && Date.now() < BOT.corpse.until;
         BOT.corpse = { x: me.x, y: me.y, until: Date.now() + 180000 }; // 3 分钟内有效，超时放弃
+        if (retrying) BOT.corpseSkipUntil = Date.now() + 45000;
       } else if (!downNow) {
         BOT.dying = false;
       }
@@ -877,7 +885,16 @@
         else { const esc = escapeDir(m, meP, { x: meP.x - 1, y: meP.y }, true); mx = -esc.x; my = -esc.y; botMode = '撤离怪群'; }
       }
       ax = mx; ay = my;
-    } else if (BOT.corpse && now < BOT.corpse.until) {
+    } else if ((() => {
+      // ② 阵亡回访的门槛：死亡点太远 / 正在冷却 / 身边有打不过的怪 → 直接放弃，别一路送死
+      if (!BOT.corpse || now >= BOT.corpse.until) return false;
+      if (now < BOT.corpseSkipUntil) return false;
+      const c = BOT.corpse;
+      const maxR = Number($('numCorpseRange').value) || 700;
+      if (Math.hypot(c.x - meP.x, c.y - meP.y) > maxR) { BOT.corpse = null; botMode = '放弃捡尸(太远)'; return false; }
+      if (dangerNear(m, meP, 340, meP)) { BOT.corpse = null; BOT.corpseSkipUntil = now + 60000; botMode = '放弃捡尸(强敌)'; return false; }
+      return true;
+    })()) {
       // ② 阵亡回访：复活后回死亡点翻掉落。掉落已被捡走（到了附近却没有任何掉落）就取消。
       atk = false; q = false; e = false; // 赶路优先，不主动开战
       const c = BOT.corpse;
@@ -1068,11 +1085,12 @@
 
     // ④ 随时绕开“打不过的怪”：撤退 / 捡物 / 采草 / 巡逻 / 交战时都生效，越近推力越大
     if ($('chkAvoidStrong').checked) {
-      const dg = dangerNear(m, meP, 240, meP);
+      const AVOID_R = 340;                                  // 避让半径（离强怪小于这个值就开始推开）
+      const dg = dangerNear(m, meP, AVOID_R, meP);
       if (dg) {
         const ax2 = meP.x - dg.mo.x, ay2 = meP.y - dg.mo.y;
         const dl = Math.max(1, Math.hypot(ax2, ay2));
-        const w = 0.6 + 1.4 * (1 - dg.d / 240);
+        const w = 0.8 + 1.8 * (1 - dg.d / AVOID_R);          // 贴得越近推得越狠
         mx += (ax2 / dl) * w; my += (ay2 / dl) * w;
         if (botMode === '战斗' || botMode === '待机' || botMode === '巡逻' || botMode === '追击') botMode = '避开强敌';
       }
