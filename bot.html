@@ -276,6 +276,20 @@
         <span style="color:#7d9490;font-size:12px">px 死亡点比这更远就放弃回头捡；路上遇到打不过的怪也放弃（60 秒后再试）</span>
       </div>
 
+      <div class="sec-title">🗺️ 区域与五行（地图分强弱带，怪还分五行）</div>
+      <div class="row">
+        <label style="display:flex;align-items:center;gap:6px" title="按分区中位等级判断：中位等级 > 我等级 + 区域等级差，就整区不去（要硬打可用画布锁定目标）">
+          <input type="checkbox" id="chkRegionAvoid" checked> 按区域回避
+        </label>
+        <label>区域等级差</label>
+        <input id="numRegionGap" type="number" value="8" min="0" max="60" step="1">
+        <span style="color:#7d9490;font-size:12px">级（区内中位等级超我这么多就绕开）</span>
+        <label style="display:flex;align-items:center;gap:6px" title="我的五行克它 → 优先打（同距离下加权 0.55）；它克我 → 后置（加权 1.8）">
+          <input type="checkbox" id="chkElemCounter" checked> 优先五行克制
+        </label>
+      </div>
+      <div id="regionList" class="hint" style="line-height:1.8"></div>
+
       <div class="hint">
         机器人只发送合法 input（方向/朝向/动作开关），不修改任何数值。<br>
         「只打人」会把其他在线玩家作为目标；勾选敌对宗门后，仅在双方关系为「交战」时出手。<br>
@@ -358,6 +372,11 @@
   // 安全区（五宗圣地）与脱战盲区宽度，均由 welcome 下发；缺省值与原版一致
   let SAFE_ZONES = [];
   let WARD = { buffer: 130, blind: 150 };
+  let ZONES = [];   // 地图分区（welcome.zones）：密林/沙漠/火山/雪山四个外区 + 中央四境
+  // 五行生克：BEATS[我] = 我克的属性（金克木 / 木克土 / 土克水 / 水克火 / 火克金）
+  const ELEM_CN = { jin: '金', mu: '木', shui: '水', huo: '火', tu: '土' };
+  const BEATS = { jin: 'mu', mu: 'tu', tu: 'shui', shui: 'huo', huo: 'jin' };
+  const REGION_CN = { core: '中央四境', forest: '密林区', desert: '沙漠区', volcano: '火山区', snow: '雪山区' };
 
   // 服务端下发的静态配置（welcome）
   const CFG = { shop: {}, pets: {}, disciples: {}, sects: {}, herbInfo: {}, forgeInfo: {}, bagInfo: {}, discipleCap: 0, skills: {} };
@@ -459,7 +478,9 @@
         if (m.skills) CFG.skills = m.skills;
         if (m.politics) politics = m.politics;
         if (m.safeZones && m.safeZones.length) SAFE_ZONES = m.safeZones;
+        if (m.zones && m.zones.length) ZONES = m.zones;   // 分区矩形，用于按区域判断等级强弱
         window.__ZONES = SAFE_ZONES; // 调试用：CDP 可读圣地列表（不参与逻辑）
+        window.__MAPZONES = ZONES;   // 调试用：CDP 可读地图分区
         if (m.ward) WARD = m.ward;
         resetBotRuntime();
         $('login').style.display = 'none';
@@ -638,9 +659,12 @@
     }
     const scope = $('selScope').value;
     if (scope !== 'player') {
+      const rst = BOT.regionStat || {};
       for (const mo of (m.monsters || [])) if (mo.hp > 0) {
         if (tooStrong(mo, meP)) continue;  // 打不过的怪不列入候选，交给 dangerNear 绕开
-        out.push({ kind: 'm', id: mo.id, x: mo.x, y: mo.y, hp: mo.hp, maxHp: mo.maxHp, name: mo.name || '妖', lv: mo.level });
+        const rr = rst[regionKeyOf(mo)];
+        if (rr && rr.danger) continue;     // 所在分区整体太强 → 整个区都不去（要打就用「锁定目标」强锁）
+        out.push({ kind: 'm', id: mo.id, x: mo.x, y: mo.y, hp: mo.hp, maxHp: mo.maxHp, name: mo.name || '妖', lv: mo.level, el: mo.element });
       }
     }
     if (scope !== 'monster') {
@@ -699,6 +723,53 @@
       if (d < bd) { bd = d; best = z; }
     }
     return best;
+  }
+
+  // ---------- 区域 / 五行（地图按 level 分带，怪还分五行，打之前先算这一仗值不值）---------- //
+  // 怪属于哪个区域：外区服务端直接给 mo.region；中央区按 zone 矩形归属
+  function regionKeyOf(mo) {
+    if (mo.region) return mo.region;
+    for (const z of ZONES) {
+      if (mo.x >= z.x && mo.x <= z.x + z.w && mo.y >= z.y && mo.y <= z.y + z.h) return z.region || 'core';
+    }
+    return 'core';
+  }
+  function regionOfPoint(p) {
+    for (const z of ZONES) {
+      if (p.x >= z.x && p.x <= z.x + z.w && p.y >= z.y && p.y <= z.y + z.h) return z.region || 'core';
+    }
+    return 'core';
+  }
+  // 分区统计：等级区间 / 中位等级 / 主五行 / 是否整区回避（中位等级 > 我等级 + 区域等级差）
+  function regionStats(m, meP) {
+    const st = {};
+    for (const mo of (m.monsters || [])) {
+      if (mo.hp !== undefined && mo.hp <= 0) continue;
+      const k = regionKeyOf(mo);
+      const s = st[k] || (st[k] = { n: 0, lv: [], el: {}, boss: 0 });
+      s.n++; s.lv.push(mo.level || 1);
+      s.el[mo.element] = (s.el[mo.element] || 0) + 1;
+      if (mo.type === 'boss' || mo.regionBoss) s.boss++;
+    }
+    const gap = Number($('numRegionGap').value) || 8;
+    const myLv = (meP && meP.level) || 1;
+    for (const k in st) {
+      const s = st[k];
+      s.lv.sort((a, b) => a - b);
+      s.min = s.lv[0] || 0;
+      s.max = s.lv[s.lv.length - 1] || 0;
+      s.mid = s.lv[Math.floor(s.lv.length * 0.5)] || 0;
+      s.mainEl = Object.keys(s.el).sort((a, b) => s.el[b] - s.el[a])[0] || '';
+      s.danger = $('chkRegionAvoid').checked && s.n > 0 && s.mid > myLv + gap;
+    }
+    return st;
+  }
+  // 五行关系：'win'=我克它（伤害占便宜）/ 'lose'=它克我 / 'flat'=不相克
+  function elemRel(myEl, tel) {
+    if (!myEl || !tel) return 'flat';
+    if (BEATS[myEl] === tel) return 'win';
+    if (BEATS[tel] === myEl) return 'lose';
+    return 'flat';
   }
 
   // 最近的“活着的怪”，超过半径返回 null。用于判断能不能站桩（仇恨范围内有怪就别站）
@@ -762,14 +833,23 @@
 
   function stepBot(m, meP) {
     const now = Date.now();
+    // 分区统计先算：候选过滤（整区太强）与“撤出危险区”都要用
+    BOT.regionStat = regionStats(m, meP);
     const ms = candidates(m, meP);
 
-    // 选目标（沿用 最近 / 血最少 / 血最多）
+    // 选目标（沿用 最近 / 血最少 / 血最多；再叠加五行克制偏好）
     let best = null, bestVal = Infinity;
     const mode = $('selTarget').value;
+    const myEl = meP.sect || 'jin';
+    const prefElem = $('chkElemCounter').checked;
     for (const t of ms) {
       const d = Math.hypot(t.x - meP.x, t.y - meP.y);
-      const v = mode === 'weakest' ? t.hp : mode === 'strongest' ? -t.hp : d;
+      let v = mode === 'weakest' ? t.hp : mode === 'strongest' ? -t.hp : d;
+      if (prefElem && t.kind === 'm') {
+        const rel = elemRel(myEl, t.el);
+        if (rel === 'win') v *= 0.55;        // 我克它：同样距离更愿意打
+        else if (rel === 'lose') v *= 1.8;   // 它克我：除非很近，否则先放一边
+      }
       if (v < bestVal) { bestVal = v; best = t; }
     }
 
@@ -886,13 +966,34 @@
       }
       ax = mx; ay = my;
     } else if ((() => {
-      // ② 阵亡回访的门槛：死亡点太远 / 正在冷却 / 身边有打不过的怪 → 直接放弃，别一路送死
+      // ①.5 撤出危险区：身处“中位等级就比我高一大截”的分区时，不打怪，直奔最近圣地中心
+      // （整区太强、五行也常常不相克，硬留只会送经验；想进去打就用画布锁定目标强进）
+      if (!$('chkRegionAvoid').checked) return false;
+      if (BOT.forced) return false;                    // 手动锁定目标时按锁定来
+      const rs = (BOT.regionStat || {})[regionOfPoint(meP)];
+      return !!(rs && rs.danger);
+    })()) {
+      atk = false; q = false; e = false;
+      const z = nearestZone(meP);
+      if (z) {
+        const zd = Math.hypot(z.x - meP.x, z.y - meP.y);
+        if (zd > 26) {
+          mx = (z.x - meP.x) / zd; my = (z.y - meP.y) / zd;
+          BOT.moveTarget = { x: z.x, y: z.y, kind: 'home' };
+          botMode = '撤出危险区';
+        } else { mx = 0; my = 0; botMode = '危险区外站桩'; }
+      } else { mx = 0; my = 0; botMode = '撤出危险区'; }
+      ax = mx; ay = my;
+    } else if ((() => {
+      // ② 阵亡回访的门槛：死亡点太远 / 正在冷却 / 身边有打不过的怪 / 死亡点在危险区 → 直接放弃，别一路送死
       if (!BOT.corpse || now >= BOT.corpse.until) return false;
       if (now < BOT.corpseSkipUntil) return false;
       const c = BOT.corpse;
       const maxR = Number($('numCorpseRange').value) || 700;
       if (Math.hypot(c.x - meP.x, c.y - meP.y) > maxR) { BOT.corpse = null; botMode = '放弃捡尸(太远)'; return false; }
       if (dangerNear(m, meP, 340, meP)) { BOT.corpse = null; BOT.corpseSkipUntil = now + 60000; botMode = '放弃捡尸(强敌)'; return false; }
+      const cr = (BOT.regionStat || {})[regionOfPoint(c)];
+      if ($('chkRegionAvoid').checked && cr && cr.danger) { BOT.corpse = null; BOT.corpseSkipUntil = now + 60000; botMode = '放弃捡尸(危险区)'; return false; }
       return true;
     })()) {
       // ② 阵亡回访：复活后回死亡点翻掉落。掉落已被捡走（到了附近却没有任何掉落）就取消。
@@ -1238,6 +1339,28 @@
     }
   }
 
+  let regionSig = '';
+  function renderRegions(m, p) {
+    const box = $('regionList'); if (!box || !p) return;
+    const rst = regionStats(m, p);
+    const myEl = p.sect || 'jin';
+    const order = ['core', 'forest', 'desert', 'volcano', 'snow'];
+    const rows = [];
+    rows.push(`我的五行：${ELEM_CN[myEl] || myEl}（我克〔${ELEM_CN[BEATS[myEl]] || '?'}〕 · 克我〔${ELEM_CN[Object.keys(BEATS).find(k => BEATS[k] === myEl)] || '?'}〕）`);
+    for (const k of order) {
+      const s = rst[k]; if (!s) continue;
+      const el = ELEM_CN[s.mainEl] || s.mainEl || '?';
+      const rel = elemRel(myEl, s.mainEl);
+      const relTxt = rel === 'win' ? '我克它' : rel === 'lose' ? '它克我' : '不相克';
+      const tag = s.danger ? '回避' : '可打';
+      rows.push(`${REGION_CN[k] || k}：Lv${s.min}~${s.max}（中位 ${s.mid}）主${el}·${relTxt} ${s.n}只${s.boss ? '·BOSS' + s.boss : ''} [${tag}]`);
+    }
+    const sig = rows.join('|');
+    if (sig === regionSig) return;
+    regionSig = sig;
+    box.innerHTML = rows.map((r, i) => `<span style="color:${i === 0 ? '#cfd8d4' : (r.includes('[回避]') ? '#ff8a7a' : '#7ee8a0')}">${r}</span>`).join('<br>');
+  }
+
   function hud(m, p) {
     window.__ME = p; // 调试用：CDP 可读当前玩家对象
     if (!p) return;
@@ -1253,6 +1376,7 @@
     $('tDmg').textContent = BOT.dmg;
     $('tGather').textContent = BOT.gatherCount;
     $('tMode').textContent = !BOT.on ? '已停止' : (p.hp > 0 ? BOT.mode : '已阵亡');
+    renderRegions(m, p);   // 分区等级/五行一览（有变化才重绘）
   }
 
   // ---------------- 聊天 ----------------
