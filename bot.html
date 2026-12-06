@@ -609,6 +609,9 @@
         const retrying = BOT.corpse && Date.now() < BOT.corpse.until;
         BOT.corpse = { x: me.x, y: me.y, until: Date.now() + 180000 }; // 3 分钟内有效，超时放弃
         if (retrying) BOT.corpseSkipUntil = Date.now() + 45000;
+        // 倒地立刻清空目标与移动指令：不这么做复活瞬间还挂着上一只怪（实测出现过 2842px 外的旧目标）
+        BOT.targetId = null; BOT.targetKind = null; BOT.moveTarget = null; BOT.mpKite = false;
+        send({ type: 'input', input: { mx: 0, my: 0, ax: 0, ay: 0, atk: false, q: false, e: false, r: false, h: false } });
       } else if (!downNow) {
         BOT.dying = false;
       }
@@ -886,6 +889,7 @@
       if (d <= CHASE_R && v < nearVal) { nearVal = v; nearBest = t; }
     }
     if (nearBest) best = nearBest;         // 半径内能打就打近的
+    else best = null;                      // 半径内一只都没有：远处那只不追，改去捡掉落/采草/巡逻
 
     const move = $('selMove').value;
     const range = Number($('numRange').value) || 70;
@@ -1105,7 +1109,8 @@
       const tx = -dy, ty = dx; // 切向（垂直于目标方向）
 
       // 掉落优先：掉落物比目标怪更近时，先走过去捡（拾取是走近自动结算，不占输出）
-      const drop = nearestDrop(m, meP, 420);
+      // 但 340px 内有打不过的怪就不去捡：实测边捡边打被 lv77 怪在 175px 处秒掉
+      const drop = dangerNear(m, meP, 340, meP) ? null : nearestDrop(m, meP, 420);
 
       if (BOT.mpKite) {
         // 低蓝撤退：实测确认“交战中灵力完全不回复”，只有脱战才回蓝，
@@ -1226,9 +1231,12 @@
       if (dg) {
         const ax2 = meP.x - dg.mo.x, ay2 = meP.y - dg.mo.y;
         const dl = Math.max(1, Math.hypot(ax2, ay2));
-        const w = 0.8 + 1.8 * (1 - dg.d / AVOID_R);          // 贴得越近推得越狠
-        mx += (ax2 / dl) * w; my += (ay2 / dl) * w;
-        if (botMode === '战斗' || botMode === '待机' || botMode === '巡逻' || botMode === '追击') botMode = '避开强敌';
+        const urgent = dg.d < 240;                          // 贴脸：只跑不打（实测 lv77 怪 175px 时边跑边打被秒）
+        const w = urgent ? 3 : 0.8 + 1.8 * (1 - dg.d / AVOID_R); // 贴得越近推得越狠
+        if (urgent) { mx = (ax2 / dl) * w; my = (ay2 / dl) * w; }
+        else { mx += (ax2 / dl) * w; my += (ay2 / dl) * w; }
+        if (urgent) { atk = false; q = false; e = false; botMode = '紧急逃逸'; }
+        else if (botMode === '战斗' || botMode === '待机' || botMode === '巡逻' || botMode === '追击') botMode = '避开强敌';
       }
     }
 
