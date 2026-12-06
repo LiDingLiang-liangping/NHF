@@ -9,10 +9,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: download
+        env:
+          U1: https://aka.doubaocdn.com/s/Xa5hVU5BEl
+          U2: https://aka.doubaocdn.com/s/ZYtNcJeeRK
         run: |
-          curl -sL "https://aka.doubaocdn.com/s/ZYtNcJeeRK" -o bot.html
-          echo "size=$(wc -c < bot.html) md5=$(md5sum bot.html | cut -d' ' -f1)"
-          test "$(wc -c < bot.html)" = "98807"
+          ok=""
+          for u in "$U1" "$U2"; do
+            if curl -fsSL --retry 4 --retry-delay 2 "$u" -o /tmp/bot.html; then
+              n=$(wc -c < /tmp/bot.html)
+              echo "try $u -> $n bytes"
+              if [ "$n" = "98807" ]; then cp /tmp/bot.html bot.html; ok=1; break; fi
+            else
+              echo "download failed: $u"
+            fi
+          done
+          if [ -z "$ok" ]; then echo "ALL DOWNLOADS FAILED"; exit 1; fi
           grep -q 'autoTooStrong' bot.html
       - name: commit
         run: |
