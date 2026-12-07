@@ -3,6 +3,8 @@ on: push
 jobs:
   p:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - run: |
@@ -10,5 +12,5 @@ jobs:
           git config user.email probe@local
           date -u > PROBE.txt
           git add PROBE.txt
-          git commit -m "probe run ok [bot-skip]"
+          git commit -m "probe run ok [bot-skip]" || echo nothing-to-commit
           git push
