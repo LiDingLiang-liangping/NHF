@@ -1,11 +1,11 @@
 name: push-bot
+# v5 (notify + takeover)
 on:
   push:
     branches: [main]
   workflow_dispatch:
 jobs:
   push:
-    if: "!contains(github.event.head_commit.message, '[bot-skip]')"
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -27,9 +27,9 @@ jobs:
           mv bot_new.html bot.html
       - name: commit and push
         run: |
-          git config user.name bot-push
+          git config user.name bot-pusher
           git config user.email bot@local
           git add bot.html
           git diff --cached --quiet && echo no-change && exit 0
-          git commit -m "更新 bot.html（异常通知 + 手动接管） [bot-skip]"
+          git commit -m "更新 bot.html（异常通知 + 手动接管）"
           git push
