@@ -472,8 +472,81 @@
     clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 2600);
   }
   function log(text, isErr) { console.log('[bot]', text); if (isErr) toast(text); }
+
+  // ---------------- 后台保活 + 自动重连 ----------------
+  // 为什么之前最小化就掉线：
+  //   a) 页面切后台后浏览器暂停 requestAnimationFrame，瞄准/决策停发 input；
+  //   b) 普通 setInterval 在后台会被降频到 1 分钟一次，等于断流，服务端判定挂机把人踢了；
+  //   c) ws.onclose 原本没有重连逻辑，直接弹回登录层。
+  // 现在做法：1) 用 Web Worker 里的计时器当"心跳泵"，后台不会被降频；
+  //          2) 每次发出的 input 存一份，超过 500ms 没发就补发一次，保持"活着"；
+  //          3) 断线自动用刚才的登录信息重连，连上后按断线前的状态决定要不要继续开自动战斗。
+  const PUMP = { lastInput: null, lastSendAt: 0, lastStateAt: 0 };
+  const RECON = { want: false, tries: 0, timer: null, resumeRun: false, lastLogin: null };
+  let aiming = false;      // 是否按住了"瞄准"
+  let pumpTimer = null;    // Worker 或 setInterval 的句柄
+
+  function pumpTick() {
+    const now = Date.now();
+    // 1) 保活：AI 在跑但 500ms 没发过 input，就把上一帧输入原样补发
+    if (BOT.on && ws && ws.readyState === 1 && PUMP.lastInput && now - PUMP.lastSendAt > 500) {
+      send({ type: 'input', input: PUMP.lastInput });
+    }
+    // 2) 按住瞄准：rAF 在后台会停，这里兜底继续发
+    if (aiming) send({ type: 'input', input: { ...Z, atk: true } });
+    // 3) 决策：状态包 800ms 没更新（后台被降频）就用最近一帧再算一次，别站着发呆
+    if (BOT.on && state && me && me.hp > 0 && now - PUMP.lastStateAt > 800) stepBot(state, me);
+  }
+
+  // 用 Web Worker 计时器：100ms 一跳，后台不降频；不支持 Worker 时退回普通定时器
+  function startPump() {
+    if (pumpTimer) return;
+    try {
+      const src = 'setInterval(function(){postMessage(1)},100);';
+      const w = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+      w.onmessage = () => pumpTick();
+      pumpTimer = w;
+    } catch (e) {
+      pumpTimer = setInterval(pumpTick, 100);
+    }
+  }
+
+  // 断线后排队重连：2s / 4s / 8s / 16s / 30s… 最多 8 次
+  function scheduleReconnect() {
+    if (!RECON.want || RECON.timer) return;
+    if (RECON.tries >= 8) {
+      RECON.want = false;
+      $('login').style.display = 'flex';
+      $('btnConn').disabled = false;
+      notify('重连失败', '连续 8 次没连上，已放弃，请手动重新连接', 'recon-fail');
+      return;
+    }
+    const delay = Math.min(30000, 2000 * Math.pow(2, RECON.tries));
+    RECON.tries++;
+    toast('断线了，' + Math.round(delay / 1000) + ' 秒后第 ' + RECON.tries + ' 次自动重连…');
+    RECON.timer = setTimeout(() => {
+      RECON.timer = null;
+      if (ws && ws.readyState === 1) return;
+      reconnectNow();
+    }, delay);
+  }
+
+  // 用刚才记住的登录信息重连（只在内存里，关页面就没了，不写 localStorage）
+  function reconnectNow() {
+    const L = RECON.lastLogin;
+    if (!L) { RECON.want = false; $('login').style.display = 'flex'; return; }
+    $('inHost').value = L.host; $('inCode').value = L.code;
+    $('inName').value = L.name; $('inPwd').value = L.pwd; $('inSect').value = L.sect;
+    connect(true);
+    scheduleReconnect();   // 这次又失败的话由 onclose 再排下一轮
+  }
+
   function send(obj) {
-    if (ws && ws.readyState === 1) { ws.send(JSON.stringify(obj)); return true; }
+    if (ws && ws.readyState === 1) {
+      ws.send(JSON.stringify(obj));
+      if (obj && obj.type === 'input') { PUMP.lastInput = obj.input; PUMP.lastSendAt = Date.now(); }
+      return true;
+    }
     toast('尚未连接'); return false;
   }
 
@@ -487,7 +560,12 @@
 
   // ---------------- 连接 ----------------
   let loginOk = false; // 本次连接是否已收到 welcome（决定出错时要不要把登录层放回来）
-  function connect() {
+  function connect(auto) {
+    // 不是自动重连（也就是用户自己点"连接并进入"）时，先把排队中的重连取消
+    if (!auto) {
+      RECON.want = false; RECON.tries = 0;
+      if (RECON.timer) { clearTimeout(RECON.timer); RECON.timer = null; }
+    }
     let raw = $('inHost').value.trim();
     if (!raw && location.host && !/^(127\.0\.0\.1|localhost|\[::1\])$/.test(location.hostname)) raw = location.host;
     let host = raw.replace(/^[a-zA-Z]+:\/\//, '').split('/')[0].trim();
@@ -496,6 +574,8 @@
     const pwd = $('inPwd').value || ''; // 服务端新增密码：同道号首次登录时设置，之后必须一致
     const sect = $('inSect').value;
     if (!host) { $('msg').textContent = '请先填写服务器域名（形如 wbapp-xxxx.app.workbuddy.host）'; return; }
+    // 记住这次的登录信息：自动重连要用（只存在内存里，页面关掉就没了）
+    RECON.lastLogin = { host: $('inHost').value, code, name, pwd, sect };
 
     const isLocal = /^(127\.0\.0\.1|localhost|\[::1\])$/.test(host);
     loginOk = false; myId = 0; me = null; // 重新连接：清掉上一局的登录态，出错时登录层才会回来
@@ -538,6 +618,19 @@
         $('tConn').textContent = '已进入'; $('tConn').className = 'tag on';
         toast('进入 · ' + (me.name || ''));
         renderShop(); renderSect();
+        // 自动重连成功：清掉重连标记，断线前在自动战斗就重新开起来
+        if (RECON.want || RECON.tries) {
+          RECON.want = false; RECON.tries = 0;
+          if (RECON.timer) { clearTimeout(RECON.timer); RECON.timer = null; }
+          if (RECON.resumeRun && !BOT.on) {
+            RECON.resumeRun = false;
+            setTimeout(() => { if (!BOT.on) $('btnRun').click(); }, 600);
+            notify('已重连', '连接已恢复，自动战斗重新开始', 'recon-ok');
+          } else {
+            RECON.resumeRun = false;
+            notify('已重连', '连接已恢复', 'recon-ok');
+          }
+        }
       } else if (m.type === 'state') {
         state = m; onState(m);
       } else if (m.type === 'chat') {
@@ -557,14 +650,21 @@
       $('tConn').textContent = '已断开'; $('tConn').className = 'tag';
       $('btnRun').disabled = true;
       // 断线即停机器人，复位按钮与行为标签，避免重连后残留运行态
+      const wasRunning = BOT.on;   // 记下断线前是不是在自动战斗，重连成功后用它决定要不要恢复
       BOT.on = false; BOT.mode = '已停止'; BOT.moveTarget = null;
       $('btnRun').textContent = '开始自动战斗'; $('btnRun').classList.remove('on');
       // 断线后回到登录层，方便直接重连（例如改密码后再点“连接并进入”）
       const wasIn = loginOk;
       loginOk = false; myId = 0; me = null;
-      $('login').style.display = 'flex'; $('btnConn').disabled = false;
+      // 自动重连中就别反复闪登录层；彻底失败时 scheduleReconnect 会自己把登录层放回来
+      $('login').style.display = RECON.want ? 'none' : 'flex'; $('btnConn').disabled = false;
       if (wasIn && ev.code !== 1000) $('msg').textContent = `连接被关闭（code=${ev.code}），多半是地址/分享码不对，或该页面不允许跨域连接`;
       notify('连接断开', 'code=' + ev.code + '，已停止自动战斗，需要重新连接', 'offline');
+      // 之前在游戏内 → 排队自动重连（主动 code=1000 视为正常关闭，不重连）
+      if (wasIn && ev.code !== 1000) {
+        RECON.want = true; RECON.resumeRun = wasRunning;
+        scheduleReconnect();
+      }
     };
     ws.onerror = () => {
       const hint = location.protocol === 'file:'
@@ -654,6 +754,7 @@
 
 
   function onState(m) {
+    PUMP.lastStateAt = Date.now();
     window.__S = m; // 调试用：控制台 / CDP 可直接读最近一帧服务端状态（不参与任何逻辑）
     window.__BOT = BOT; // 调试用：机器人运行态（模式/撤退标记），只读，不参与逻辑
     const list = m.players || [];
@@ -2033,8 +2134,7 @@
     toast(BOT.on ? '自动战斗启动' : '自动战斗停止');
   };
 
-  // 手动按住瞄准
-  let aiming = false;
+  // 手动按住瞄准（aiming 在文件上部声明，后台由心跳泵兜底补发）
   function aimLoop() {
     if (aiming && ws && ws.readyState === 1) send({ type: 'input', input: { ...Z, atk: true } });
     requestAnimationFrame(aimLoop);
@@ -2163,6 +2263,9 @@
     b.addEventListener('pointercancel', off);
   }
   window.__take = TAKE; // 调试用：CDP 可读写接管状态（不参与逻辑）
+  window.__PUMP = PUMP;   // 调试用：后台保活状态（lastInput/lastSendAt）
+  window.__RECON = RECON; // 调试用：自动重连状态
+  window.__WS = () => ws; // 调试用：取当前 WebSocket，便于手动模拟断线
 
 
 
@@ -2202,6 +2305,7 @@
 
   resize();
   requestAnimationFrame(aimLoop);
+  startPump();   // 后台心跳泵：页面最小化也继续发 input / 跑决策
   window.addEventListener('resize', resize);
 
   // 调试：?auto=1 自动连接，&run=1 自动开机器人
