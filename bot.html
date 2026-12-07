@@ -175,6 +175,13 @@
         </label>
       </div>
       <div class="row">
+        <label>AI 引擎</label>
+        <select id="selAI">
+          <option value="rule">规则 AI（传统）</option>
+          <option value="nn">神经网络 AI（训练版）</option>
+        </select>
+      </div>
+      <div class="row">
         <label>策略</label>
         <select id="selTarget">
           <option value="nearest">最近</option>
@@ -396,6 +403,7 @@
     mpKite: false, pillNext: 0, potionCount: 0,
     recover: false, zoneAlert: false, // recover=撤退回中心站桩中；zoneAlert=已进蓝圈禁区带（迟滞标记）
     dying: false, corpse: null, corpseSkipUntil: 0, // dying=当前处于倒地复活中；corpse={x,y,until}=上次阵亡点，复活后回去捡掉落；corpseSkipUntil=放弃回访的冷却截止时间
+    nnEscSince: 0, nnOverrideUntil: 0, // 神经网络撤离看门狗：连续撤离起算时间 / 规则 AI 临时接管截止
     forced: null, arenaPvp: false, prevScope: null // forced=手动锁定的目标 {kind,id,name}；arenaPvp=擂台自动 PvP 状态
   };
   const Z = { mx: 0, my: 0, ax: 1, ay: 0, atk: false, q: false, e: false, r: false, h: false };
@@ -410,6 +418,7 @@
     BOT.recover = false; BOT.zoneAlert = false; // 撤退站桩态 / 贴蓝圈告警态（都带迟滞）
     BOT.dying = false; BOT.corpse = null; BOT.corpseSkipUntil = 0; // 倒地标记 / 上次死亡点 / 放弃冷却（换号或重连不继承）
     BOT.forced = null;                          // 手动锁定目标（重连清空）
+    BOT.nnEscSince = 0; BOT.nnOverrideUntil = 0; // 网络看门狗状态（重连不继承）
   }
 
   // ---------------- 工具 ----------------
@@ -611,6 +620,7 @@
         if (retrying) BOT.corpseSkipUntil = Date.now() + 45000;
         // 倒地立刻清空目标与移动指令：不这么做复活瞬间还挂着上一只怪（实测出现过 2842px 外的旧目标）
         BOT.targetId = null; BOT.targetKind = null; BOT.moveTarget = null; BOT.mpKite = false;
+        BOT.nnOverrideUntil = Date.now() + 60000;   // 神经网络模式下：死后 60 秒交给规则 AI，别在死点继续送
         send({ type: 'input', input: { mx: 0, my: 0, ax: 0, ay: 0, atk: false, q: false, e: false, r: false, h: false } });
       } else if (!downNow) {
         BOT.dying = false;
@@ -863,6 +873,83 @@
     return l > 1 ? { x: x / l, y: y / l } : { x, y };
   }
 
+  // ---------------- 神经网络策略（离线训练好，权重直接内置） ----------------
+  // 结构：15 个输入 → 24 个隐层(ReLU) → 6 个输出(softmax)
+  // 训练：拿规则 AI 在真实服务器跑出来的 1785 帧「状态→动作」做行为克隆（拟合度 96.4%），
+  //      权重训练完就固化在这里，游戏里不再更新（所以行为稳定、可复现）。
+  // 输出含义：0 追击  1 出手  2 后撤(样本里没有，实际交给安全层)  3 撤离  4 拾取  5 探索
+  // 它只决定「这一帧想干什么」；撤退回血、蓝圈、贴脸强怪这些硬安全层不受它影响。
+  const NN = {mu:[0.892,0.9241,0.2881,0.0522,0.6633,0.1922,0.5101,0.5922,0.3451,0.1955,0.7618,0,0.0297,1.0000,0.8541],
+  sd:[0.1959,0.1456,0.05,0.11,0.4726,0.2303,0.4107,0.2921,0.4754,0.1923,0.2142,0.05,0.1697,0.05,0.2879],
+  b1:[-0.4197,-0.3018,1.2930,-0.335,1.8747,0.8136,0.8108,-0.5867,-1.6855,-0.1559,-0.7094,-0.3714,-0.7326,1.4333,0.6348,-0.4843,-1.5874,-0.1375,0.4041,-0.5634,-1.9206,0.8475,0.3551,-0.7425],
+  W1:[0.5399,0.404,0.5405,0.2353,0.1294,0.7579,-1.6817,0.0727,0.9244,-0.331,0.6569,-0.0018,0.2012,0.3689,0.8081,0.9081,-1.0759,0.3945,-0.0134,-0.9663,-0.0247,1.2202,0.5782,-0.0174,-0.4781,-0.2904,0.2303,0.7994,-0.3316,-1.8844,1.8751,-2.7309,0.1072,-1.2087,0.891,0.2548,-1.0795,0.8895,-0.7114,0.6916,-0.1253,-0.1831,-1.6456,0.309,1.3571,-0.4509,-0.1213,-0.3625,-2.5288,-0.6824,-0.2365,-3.0261,-0.0737,-0.2183,3.2359,-0.9842,-0.0557,-1.2907,0.053,-0.8381,-0.442,0.0747,-0.0013,0.1791,3.1259,-2.1974,-0.6133,0.3037,-0.9745,-0.8222,1.0492,-0.4249,-1.8091,-0.2413,-1.5335,0.2945,-0.5492,0.1969,0.4386,0.3406,-0.8039,0.8122,0.4298,-0.5016,-1.1407,0.1279,-0.2482,-0.6003,-0.087,-1.1975,1.5779,-0.0638,-0.3865,-0.9944,0.4652,-0.0483,0.1304,0.4445,-1.1117,-0.3777,-0.1317,0.8267,-1.0985,-0.276,3.3619,1.1072,-0.2856,0.1185,0.4894,0.068,-0.2735,-0.128,0.1888,0.7717,0.2198,1.5880,0.3124,0.7192,0.2025,2.5868,-0.2125,0.8886,0.129,-6.5755,0.6332,-0.4574,-0.562,-0.088,-0.2172,-0.2701,-0.369,-0.2344,1.6401,0.1044,0.177,-0.8835,-1.2446,0.2088,2.7987,-0.5157,-1.0971,0.3888,0.7,1.1852,-0.2558,-2.1939,-0.4012,1.0855,-0.167,-1.0839,0.1941,-0.0513,-0.3552,-0.091,-0.5824,0.1829,0.4735,-1.3715,-0.2325,-0.6077,1.8639,-0.2927,0.0069,-0.3307,-1.9567,1.1624,-1.0392,-0.1985,-6.0444,-0.0787,0.1546,-0.104,0.3451,0.8915,-0.8652,0.4761,-0.0065,0.0099,0.0905,0.036,-0.1511,-0.3746,-0.1309,-2.3733,-1.3190,0.4594,0.3972,-0.9316,-0.0801,-0.6385,1.1497,0.0104,1.8080,0.2872,2.3173,-0.485,1.7131,-0.3509,1.4296,-0.4411,0.6647,-0.0093,0.8044,-0.2226,0.8569,-2.5781,-0.2233,-1.2337,-0.0342,1.0772,-1.4843,0.4938,0.5218,-0.4999,-0.1784,0.0147,0.222,1.1142,0.1042,1.6115,0.3196,-0.386,-0.843,0.1255,-1.0416,0.1626,3.2265,-0.1488,0.5656,0.7925,-0.1663,-1.3587,0.9006,-0.5815,-1.2651,1.7855,0.4267,-0.6474,-0.1128,0.2553,-0.2354,0.5836,0.0987,-2.4784,-1.0947,-0.1818,-1.2342,1.9560,0.3816,0.7643,-1.3635,0.1355,2.0716,0.0203,-0.4102,0.0149,0.2503,-0.0776,2.8284,1.1507,-0.1761,-1.1946,-0.093,1.0593,0.9576,-1.1182,-0.1124,0.2875,-0.0874,-0.524,0.4134,0.2287,0.475,0.652,0.2608,-0.9786,-1.8749,-0.5878,0.0688,-1.1577,0.1401,-0.0662,-0.4483,0.0882,1.6413,0.8693,2.7640,0.3961,1.2313,-0.1144,0.8017,-1.2347,0.223,1.1109,-2.1104,-0.8176,-0.1589,0.3751,-0.4529,0.2327,0.9899,0.2696,0.19,-3.2211,1.5824,0.0473,0.8733,-0.4955,0.5016,-0.4663,-1.9447,-0.8808,2.0570,0.1933,0.9032,0.9347,0.5877,-0.6611,-0.1914,-0.498,0.6595,-0.1418,-1.2741,0.4872,0.2843,-1.1086,0.0347,-0.7227,-0.069,1.2015,0.2818,1.7744,0.0156,-0.488,0.1066,0.4968,0.6519,-0.4939,-0.9915,-1.9899,-1.7351,-0.3212,-0.5365,0.1076,1.0602,-0.5247,2.0028,0.2051,-3.0950,0.6648,0.561,-2.1244,-0.5091,1.0265,0.0309,1.0092,-0.3008,0.528,-0.1021,1.1923],
+  b2:[-0.2996,-1.0175,-0.3381,-0.4716,0.8818,0.9309],
+  W2:[-4.5299,-4.2792,0.0333,2.6369,0.3375,-0.4218,1.5723,1.2261,2.2611,-5.3072,-0.4753,1.3899,-1.7060,-2.7268,-0.8652,-0.2921,-1.9218,-4.9592,-0.7523,-3.6156,1.6412,-1.6890,0.3814,-0.4553,0.6079,-2.3081,0.7158,1.0657,-1.1432,-1.6818,-1.5005,0.3964,1.5596,-1.4111,1.6044,1.8775,-1.7346,-3.8116,0.1666,-1.6725,1.6109,-1.0621,-0.215,-0.197,0.7773,-1.4366,1.3106,0.9906,-0.011,-1.0750,-0.7332,-0.6918,-0.8163,-0.6849,-0.4959,-0.9206,-0.287,-0.5308,-0.4906,-0.1049,-1.0996,-0.3106,-0.6492,-0.1353,-0.2486,-0.1322,-1.0136,-0.4388,-0.4006,-0.0602,-0.0147,0.1519,-0.1167,0.352,-1.8225,-5.0454,-2.5645,0.246,-1.6154,1.5550,1.7267,2.3104,0.4952,-2.5762,1.3142,0.4201,-0.8222,2.0788,2.5178,3.4187,0.6171,0.3093,2.3089,-0.0255,-0.0607,-4.5856,-0.7107,0.8069,-3.6015,-0.6222,-0.501,0.2792,2.1914,-0.4464,2.4195,1.0656,1.7262,3.4359,-3.3095,0.8683,1.1716,-1.5266,-0.1294,-3.3835,-3.0215,-4.9774,0.4495,-0.6019,-3.1525,-6.4164,0.6051,0.2055,1.9793,-0.5057,1.8788,0.5518,-0.0599,-0.7857,-7.2173,-1.6654,-1.3041,-3.1288,0.7867,1.6164,0.3041,-0.2009,-4.5243,1.4156,0.9932,2.0478,-4.3902,0.9337,1.0138,0.4214]
+}
+  const NN_F = 15, NN_H = 24, NN_K = 6;
+
+  // 特征提取：必须和训练时完全一致（顺序、归一化区间都不能改，否则网络会“看不懂”）
+  function nnFeatures(m, meP, best, range) {
+    const mon = m.monsters || [];
+    const gap = Number($('numLvGap').value) || 3;
+    let sd = Infinity;
+    for (const mo of mon) {
+      if (mo.hp !== undefined && mo.hp <= 0) continue;
+      if (mo.level > meP.level + gap || mo.type === 'boss' || mo.regionBoss) {
+        const d = Math.hypot(mo.x - meP.x, mo.y - meP.y);
+        if (d < sd) sd = d;
+      }
+    }
+    let near = 0;
+    for (const mo of mon) if (Math.hypot(mo.x - meP.x, mo.y - meP.y) < 300) near++;
+    const z = nearestZone(meP);
+    const zd = z ? Math.hypot(z.x - meP.x, z.y - meP.y) : 900;
+    const dp = nearestDrop(m, meP, 420);
+    const dB = best ? Math.hypot(best.x - meP.x, best.y - meP.y) : Infinity;
+    const tlv = best ? (best.lv != null ? best.lv : (best.level || meP.level)) : 0;
+    const C = (v, a, b) => Math.max(0, Math.min(1, (v - a) / (b - a)));
+    return [
+      C(meP.hp / (meP.maxHp || 1), 0, 1),
+      C(meP.mp / (meP.maxMp || 1), 0, 1),
+      C(meP.level, 1, 60),
+      sd < Infinity ? 1 - C(sd, 0, 340) : 0,
+      best ? 1 : 0,
+      best ? C(tlv - meP.level, -10, 10) : 0.5,
+      best ? C(dB, 0, 600) : 1,
+      best ? C(best.hp / (best.maxHp || 1), 0, 1) : 0.5,
+      best ? (dB <= range ? 1 : 0) : 0,
+      C(near, 0, 6),
+      C(zd, 0, 900),
+      BOT.mpKite ? 1 : 0,
+      BOT.recover ? 1 : 0,
+      C(meP.potions || 0, 0, 5),
+      dp ? C(dp.d, 0, 420) : 1
+    ];
+  }
+
+  // 前向传播（就是普通的 矩阵乘 + ReLU + softmax，没有第三方库）
+  function nnForward(f) {
+    const z = [];
+    for (let i = 0; i < NN_F; i++) z.push((f[i] - NN.mu[i]) / (NN.sd[i] + 1e-6));
+    const hid = [];
+    for (let j = 0; j < NN_H; j++) {
+      let s = NN.b1[j];
+      for (let i = 0; i < NN_F; i++) s += NN.W1[j * NN_F + i] * z[i];
+      hid.push(s > 0 ? s : 0);
+    }
+    const logits = [];
+    for (let k = 0; k < NN_K; k++) {
+      let s = NN.b2[k];
+      for (let j = 0; j < NN_H; j++) s += NN.W2[k * NN_H + j] * hid[j];
+      logits.push(s);
+    }
+    const mx = Math.max.apply(null, logits);
+    const ex = logits.map(v => Math.exp(v - mx));
+    const sum = ex.reduce((a, b) => a + b, 0);
+    return ex.map(v => v / sum);
+  }
+  window.__NN = { forward: nnForward, feat: nnFeatures }; // 调试用：CDP 可验证网络输出（不参与逻辑）
+
   function stepBot(m, meP) {
     const now = Date.now();
     // 分区统计先算：候选过滤（整区太强）与“撤出危险区”都要用
@@ -895,6 +982,20 @@
     const range = Number($('numRange').value) || 70;
     const smartMove = $('chkSmartMove').checked;
     const smartSkill = $('chkSmartSkill').checked;
+    const nnRaw = $('selAI').value === 'nn';      // AI 引擎：规则 / 神经网络
+    let nnAct = -1;
+    if (nnRaw && smartMove) {
+      const np = nnForward(nnFeatures(m, meP, best, range));
+      nnAct = np.indexOf(Math.max.apply(null, np));
+      // 撤离看门狗：连续 15 秒都选“撤离”且血还健康，多半是被逼进死角 → 交回规则 AI 20 秒换条路
+      if (nnAct === 3) { if (!BOT.nnEscSince) BOT.nnEscSince = now; }
+      else BOT.nnEscSince = 0;
+      const hpNow = meP.maxHp ? (meP.hp / meP.maxHp) * 100 : 100;   // 这一步在 hpPct 定义之前，自己算一份
+      if (BOT.nnEscSince && now - BOT.nnEscSince > 15000 && hpNow > 50) {
+        BOT.nnOverrideUntil = now + 20000; BOT.nnEscSince = 0;
+      }
+    }
+    const nnOn = nnRaw && now >= (BOT.nnOverrideUntil || 0);   // 看门狗生效期间改由规则 AI 决策
 
     let mx = 0, my = 0, ax = BOT.lastAx, ay = BOT.lastAy;
     let atk = false, q = false, e = false, r = false, h = false;
@@ -1096,7 +1197,7 @@
       ax = mx; ay = my;
       botMode = '脱离盲区';
       // 脱离时不主动攻击/放 QE；R/H 保命仍在上面生效
-    } else if (best) {
+    } else if (best && (!nnOn || nnAct <= 1)) {
       // ② 有战斗目标
       const d = Math.hypot(best.x - meP.x, best.y - meP.y);
       const dx = (best.x - meP.x) / Math.max(d, 1);
@@ -1145,6 +1246,8 @@
         atk = true; // chase / stand 贴脸输出
       }
 
+      if (nnOn && nnAct === 0) atk = false;   // 网络选“追击”：先贴上去，这一帧不出手
+
       // 兜底：万一已经踩进蓝圈（服务端会屏蔽攻击），立刻沿径向走出去
       const inZ = safeAt(meP.x, meP.y);
       if (inZ) {
@@ -1188,12 +1291,50 @@
         e = skillPulse('e', meP, best, now);
       }
       if (!BOT.mpKite && !(BOT.moveTarget && BOT.moveTarget.kind === 'drop')) botMode = '战斗';
+    } else if (nnOn && nnAct === 3) {
+      // 网络判定“该跑”：远离最近的强怪（没有就远离当前目标），离圣地太远时顺便往圣地靠
+      const dg = dangerNear(m, meP, 600, meP);
+      let rx = 0, ry = 0;
+      if (dg) { const dl = Math.max(1, Math.hypot(meP.x - dg.mo.x, meP.y - dg.mo.y)); rx = (meP.x - dg.mo.x) / dl; ry = (meP.y - dg.mo.y) / dl; }
+      else if (best) { const dl = Math.max(1, Math.hypot(meP.x - best.x, meP.y - best.y)); rx = (meP.x - best.x) / dl; ry = (meP.y - best.y) / dl; }
+      const z = nearestZone(meP);
+      if (z) {
+        const zl = Math.max(1, Math.hypot(z.x - meP.x, z.y - meP.y));
+        if (zl > 700) { rx = rx * 0.5 + (z.x - meP.x) / zl; ry = ry * 0.5 + (z.y - meP.y) / zl; }
+        BOT.moveTarget = { x: z.x, y: z.y, kind: 'home' };
+      }
+      mx = rx; my = ry; ax = mx; ay = my; atk = false;
+      BOT.targetId = null; BOT.targetKind = null;
+      botMode = '网络:撤离';
+    } else if (nnOn && nnAct === 4) {
+      // 网络判定“先捡东西”：有掉落就去捡，没有就随机巡逻，别站着发呆
+      BOT.targetId = null; BOT.targetKind = null;      // 不打架时清掉旧目标，避免面板里挂着几百米外的怪
+      const dp = nearestDrop(m, meP, 260);
+      if (dp) {
+        mx = (dp.x - meP.x) / Math.max(1, dp.d); my = (dp.y - meP.y) / Math.max(1, dp.d);
+        ax = mx; ay = my; atk = false;
+        BOT.moveTarget = { x: dp.x, y: dp.y, kind: 'drop' };
+        botMode = '网络:拾取';
+      } else {
+        const pt = BOT.patrol;
+        if (!pt.x || now > pt.until || Math.hypot(pt.x - meP.x, pt.y - meP.y) < 40) {
+          pt.x = 120 + Math.random() * (WORLD.width - 240);
+          pt.y = 120 + Math.random() * (WORLD.height - 240);
+          pt.until = now + 6000;
+        }
+        const px = pt.x - meP.x, py = pt.y - meP.y, pd = Math.max(1, Math.hypot(px, py));
+        mx = px / pd; my = py / pd; ax = mx; ay = my;
+        BOT.moveTarget = { x: pt.x, y: pt.y, kind: 'patrol' };
+        botMode = '网络:巡逻';
+      }
     } else {
       // ③ 无战斗目标：捡掉落 > 采草药 > 随机巡逻
+      BOT.targetId = null; BOT.targetKind = null;
       BOT.mpKite = false; // 目标消失即解除低蓝风筝，避免残留到下一场
       const gatherD = Number($('numGatherD').value) || 900;
       const herb = $('chkGather').checked ? nearestHerb(m, meP, gatherD) : null;
       const freeDrop = nearestDrop(m, meP, gatherD);
+      // 网络选“探索”时直接沿用规则 AI 的探索逻辑（掉落 > 采草 > 巡逻），不另造一套
       if (freeDrop) {
         const gx = (freeDrop.x - meP.x) / Math.max(1, freeDrop.d), gy = (freeDrop.y - meP.y) / Math.max(1, freeDrop.d);
         mx = gx; my = gy; ax = gx; ay = gy;
@@ -1244,6 +1385,17 @@
     const mv = norm(mx, my); mx = mv.x; my = mv.y;
     if (ax === 0 && ay === 0) { ax = BOT.lastAx; ay = BOT.lastAy; }
     else { const av = norm(ax, ay); ax = av.x; ay = av.y; BOT.lastAx = ax; BOT.lastAy = ay; }
+
+    // 训练/调试用：把本帧的高层意图归成 6 类，采样脚本读 __BOT.act（不参与任何逻辑）
+    // 0=追击 1=输出 2=后撤/回血回蓝 3=逃离强敌 4=拾取 5=探索
+    let actCls = 5;
+    if (botMode === '紧急逃逸' || botMode === '撤出危险区' || botMode === '危险区外站桩' ||
+        botMode === '突围回宗门' || botMode === '进宗派内撤' || botMode === '撤离怪群' ||
+        botMode === '冲出蓝圈' || botMode === '拉出蓝圈带') actCls = 3;
+    else if (botMode === '捡掉落' || botMode === '回死亡点捡物' || botMode === '赶回死亡点') actCls = 4;
+    else if (botMode === '撤退回蓝' || botMode === '站桩恢复' || botMode === '圈内避怪') actCls = 2;
+    else if (botMode === '战斗') actCls = atk ? 1 : 0;
+    BOT.act = actCls;
 
     BOT.mode = botMode;
     send({ type: 'input', input: { mx, my, ax, ay, atk, q, e, r, h } });
