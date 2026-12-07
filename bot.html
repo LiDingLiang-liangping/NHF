@@ -105,6 +105,20 @@
   #login p { font-size: 12px; color: #6f8a86; text-align: center; line-height: 1.7; }
   #login .row { margin-bottom: 0; }
   #msg { min-height: 18px; font-size: 12px; color: #ff9a86; text-align: center; }
+
+  /* 接管操作条（手机/电脑都能按） */
+  #takeBar {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 60;
+    background: rgba(6,20,24,.96); border-top: 1px solid #2b6d63;
+    padding: 8px 10px 10px; color: #9df0de; font-size: 12px;
+  }
+  #takeBar .tkrow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  #takeBar .tkhelp { color: #7d9490; }
+  #takeBar .tkbtn {
+    padding: 8px 12px; font-size: 13px; border-radius: 8px;
+    background: #0e2a30; color: #9df0de; border: 1px solid #2b6d63;
+  }
+  #takeBar .tkbtn:active { background: #1b4a4a; }
 </style>
 </head>
 <body>
@@ -144,6 +158,7 @@
       <div class="row">
         <button class="main" id="btnRun" disabled>开始自动战斗</button>
         <button id="btnAim">按住瞄准</button>
+        <button id="btnTake" title="手动接管：AI 暂停，用键盘/触屏自己打">接管</button>
       </div>
       <div class="row">
         <label>目标</label>
@@ -203,6 +218,13 @@
         <span style="color:#7d9490;font-size:12px">% 放 R</span>
       </div>
 
+      <div class="row">
+        <label style="display:flex;align-items:center;gap:6px">
+          <input type="checkbox" id="chkNotify" checked> 异常桌面通知
+        </label>
+        <button class="sm" id="btnNotifyPerm">授权</button>
+        <span style="color:#7d9490;font-size:12px">阵亡 / 擂台 / 被玩家打 / 断线</span>
+      </div>
       <div class="sec-title">🧠 智能辅助（踏盲区 / 采草 / 走位 / 技能）</div>
       <div class="row">
         <label style="display:flex;align-items:center;gap:6px" title="安全区外圈 r+130 ~ r+280 是脱战盲区，踏入后妖兽自动断仇恨；开启后机器人在盲区环内自动朝远离圣地的方向走出">
@@ -365,6 +387,25 @@
   </p>
 </div>
 
+<!-- 接管操作条（默认隐藏，接管时弹出） -->
+<div id="takeBar" style="display:none">
+  <div class="tkrow">
+    <b>接管中：AI 已暂停</b>
+    <span class="tkhelp">WASD 移动 · 空格/鼠标 攻击 · Q/E/R/H 技能 · Esc 结束</span>
+    <button class="sm" id="btnTakeEnd" style="padding:4px 10px;background:#7a2b2b;color:#fff;border:1px solid #a44">结束接管</button>
+  </div>
+  <div class="tkrow" style="margin-top:8px">
+    <button class="tkbtn" data-tk="w">W</button>
+    <button class="tkbtn" data-tk="a">A</button>
+    <button class="tkbtn" data-tk="s">S</button>
+    <button class="tkbtn" data-tk="d">D</button>
+    <button class="tkbtn" data-tk="atk">攻击</button>
+    <button class="tkbtn" data-tk="q">Q</button>
+    <button class="tkbtn" data-tk="e">E</button>
+    <button class="tkbtn" data-tk="r">R</button>
+    <button class="tkbtn" data-tk="h">H</button>
+  </div>
+</div>
 <script>
 'use strict';
 (function () {
@@ -523,6 +564,7 @@
       loginOk = false; myId = 0; me = null;
       $('login').style.display = 'flex'; $('btnConn').disabled = false;
       if (wasIn && ev.code !== 1000) $('msg').textContent = `连接被关闭（code=${ev.code}），多半是地址/分享码不对，或该页面不允许跨域连接`;
+      notify('连接断开', 'code=' + ev.code + '，已停止自动战斗，需要重新连接', 'offline');
     };
     ws.onerror = () => {
       const hint = location.protocol === 'file:'
@@ -549,6 +591,7 @@
       $('selScope').value = 'player';
       BOT.forced = null; setLockInfo();           // 擂台里锁旧目标没意义，清掉
       toast('进入擂台：已自动切到 PvP');
+      notify('进入擂台', '已切成 PvP，需要自己打可以点「接管」', 'arena');
     } else if (!inArena && BOT.arenaPvp) {
       BOT.arenaPvp = false;
       $('selScope').value = BOT.prevScope || 'monster'; // 还原原来的模式
@@ -558,12 +601,80 @@
   }
   window.__syncArena = syncArenaMode; // 调试用：CDP 可直接调用模拟进出擂台（不参与正常逻辑）
 
+  // ---------------- 异常通知（桌面级） ----------------
+  // 只在"需要你看一眼"时响：阵亡 / 进擂台 / PvE 被玩家打 / 断线。
+  // 桌面通知要 HTTPS（线上 pages.dev 可以）+ 用户点"授权"；没授权就退化成标题闪 + 提示音 + 页内提示。
+  const NOTIFY = { on: true, last: {}, base: '', titleTimer: null };
+  let ntfAudio = null;
+  function ntfBeep() {
+    try {
+      ntfAudio = ntfAudio || new (window.AudioContext || window.webkitAudioContext)();
+      const o = ntfAudio.createOscillator(), g = ntfAudio.createGain();
+      o.frequency.value = 880; g.gain.value = 0.12;
+      o.connect(g); g.connect(ntfAudio.destination);
+      o.start(); setTimeout(() => { try { o.stop(); } catch (e) {} }, 140);
+    } catch (e) {}
+  }
+  function notify(title, body, key) {
+    if (!NOTIFY.on) return;
+    const t = Date.now();
+    if (t - (NOTIFY.last[key] || 0) < 8000) return;   // 同一类事件 8 秒只响一次，防刷屏
+    NOTIFY.last[key] = t;
+    toast(title + '：' + body, true);
+    ntfBeep();
+    if (!NOTIFY.base) NOTIFY.base = document.title;
+    document.title = '● ' + title + '｜' + NOTIFY.base;   // 切到别的标签页也看得见
+    clearTimeout(NOTIFY.titleTimer);
+    NOTIFY.titleTimer = setTimeout(() => { document.title = NOTIFY.base; }, 12000);
+    try {
+      if ('Notification' in window && Notification.permission === 'granted') {
+        new Notification(title, { body: body, tag: key });
+      }
+    } catch (e) {}
+  }
+  const btnNotifyPerm = $('btnNotifyPerm');
+  function refreshNotifyBtn() {
+    if (!btnNotifyPerm) return;
+    const st = ('Notification' in window) ? Notification.permission : 'unsupported';
+    btnNotifyPerm.textContent = st === 'granted' ? '已授权' : st === 'denied' ? '被拒绝' : st === 'unsupported' ? '不支持' : '授权';
+  }
+  if (btnNotifyPerm) {
+    btnNotifyPerm.onclick = async () => {
+      if (!('Notification' in window)) { toast('这个浏览器不支持桌面通知'); return; }
+      try { await Notification.requestPermission(); } catch (e) {}
+      refreshNotifyBtn();
+      toast(Notification.permission === 'granted' ? '桌面通知已开启' : '没有拿到通知权限（会退化成标题闪烁+提示音）');
+    };
+    refreshNotifyBtn();
+  }
+  const chkNotifyEl = $('chkNotify');
+  if (chkNotifyEl) chkNotifyEl.onchange = () => { NOTIFY.on = chkNotifyEl.checked; };
+  window.__notify = notify; // 调试用：CDP 可直接触发一条通知验证
+
+
+
   function onState(m) {
     window.__S = m; // 调试用：控制台 / CDP 可直接读最近一帧服务端状态（不参与任何逻辑）
     window.__BOT = BOT; // 调试用：机器人运行态（模式/撤退标记），只读，不参与逻辑
     const list = m.players || [];
     const mine = list.find(p => p.id === myId);
     if (mine) me = mine;
+
+    // 异常提醒：PvE 模式下被玩家打了（自己在掉血 + 260px 内还有别的玩家）
+    if (me) {
+      const prevMeHp = BOT.myHpPrev;
+      BOT.myHpPrev = me.hp;
+      const sc = $('selScope').value;
+      if (prevMeHp !== undefined && me.hp < prevMeHp && sc !== 'player') {
+        let np = null, nd = 260;
+        for (const p of list) {
+          if (p.id === myId || p.hp <= 0) continue;
+          const d = Math.hypot(p.x - me.x, p.y - me.y);
+          if (d < nd) { nd = d; np = p; }
+        }
+        if (np) notify('被玩家攻击', (np.name || '修士') + ' 在 ' + Math.round(nd) + 'px 内打你（当前是 PvE）', 'pk');
+      }
+    }
 
     // 擂台自动 PvP（逻辑在 syncArenaMode，便于单独调试）
     if (me) syncArenaMode(me);
@@ -621,6 +732,7 @@
         // 倒地立刻清空目标与移动指令：不这么做复活瞬间还挂着上一只怪（实测出现过 2842px 外的旧目标）
         BOT.targetId = null; BOT.targetKind = null; BOT.moveTarget = null; BOT.mpKite = false;
         BOT.nnOverrideUntil = Date.now() + 60000;   // 神经网络模式下：死后 60 秒交给规则 AI，别在死点继续送
+        notify('角色阵亡', '在 (' + Math.round(me.x) + ',' + Math.round(me.y) + ') 被击杀，已记下死亡点回去捡', 'death');
         send({ type: 'input', input: { mx: 0, my: 0, ax: 0, ay: 0, atk: false, q: false, e: false, r: false, h: false } });
       } else if (!downNow) {
         BOT.dying = false;
@@ -1960,6 +2072,99 @@
     pickLockAt(e.clientX - rect.left, e.clientY - rect.top);
   });
   $('btnClearLock').onclick = () => { BOT.forced = null; setLockInfo(); toast('已取消锁定'); };
+
+  // ---------------- 手动接管 ----------------
+  // 接管后 AI 自动停（BOT.on=false，不再发任何指令），键盘/触屏直接操作；结束接管自动还原刚才的运行状态
+  const TAKE = { on: false, prevRun: false, keys: {}, pulse: {}, aim: { x: 1, y: 0 }, hasAim: false };
+  const TAKE_MAP = { w: 'w', a: 'a', s: 's', d: 'd', q: 'q', e: 'e', r: 'r', h: 'h', ' ': 'atk', space: 'atk' };
+
+  function takeSend() {
+    if (!ws || ws.readyState !== 1) return;
+    let mx = 0, my = 0;
+    if (TAKE.keys.w) my -= 1;
+    if (TAKE.keys.s) my += 1;
+    if (TAKE.keys.a) mx -= 1;
+    if (TAKE.keys.d) mx += 1;
+    const mv = norm(mx, my); mx = mv.x; my = mv.y;
+    let ax = TAKE.aim.x, ay = TAKE.aim.y;
+    if (!TAKE.hasAim && (mx || my)) { ax = mx; ay = my; }   // 没动过鼠标就朝移动方向
+    const t = Date.now();
+    const q = t < (TAKE.pulse.q || 0), e = t < (TAKE.pulse.e || 0),
+          r = t < (TAKE.pulse.r || 0), h = t < (TAKE.pulse.h || 0);
+    send({ type: 'input', input: { mx, my, ax, ay, atk: !!TAKE.keys.atk, q, e, r, h } });
+  }
+  setInterval(() => { if (TAKE.on) takeSend(); }, 50);
+
+  function takeStart() {
+    if (TAKE.on) return;
+    TAKE.on = true; TAKE.prevRun = !!BOT.on;
+    if (BOT.on) $('btnRun').click();            // 按钮是开关：开→关，AI 立刻停止发指令
+    BOT.mode = '接管中'; BOT.moveTarget = null; BOT.forced = null; setLockInfo();
+    TAKE.keys = {}; TAKE.hasAim = false;
+    $('takeBar').style.display = 'block';
+    $('btnTake').classList.add('on');
+    toast('已接管：AI 已暂停。WASD 移动，空格/鼠标攻击，Q/E/R/H 技能，Esc 结束');
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+  }
+  function takeEnd() {
+    if (!TAKE.on) return;
+    TAKE.on = false;
+    for (const k in TAKE.keys) TAKE.keys[k] = false;
+    $('takeBar').style.display = 'none';
+    $('btnTake').classList.remove('on');
+    // 还原接管前状态：原来在跑就重新开起来，原来停着就保持停止
+    if (TAKE.prevRun && !BOT.on) $('btnRun').click();
+    toast(TAKE.prevRun ? '接管结束：已恢复自动战斗' : '接管结束：保持停止状态');
+  }
+  $('btnTake').onclick = () => (TAKE.on ? takeEnd() : takeStart());
+  $('btnTakeEnd').onclick = takeEnd;
+
+  document.addEventListener('keydown', (e) => {
+    if (!TAKE.on) return;
+    if (/^(INPUT|TEXTAREA|SELECT)$/.test((e.target && e.target.tagName) || '')) return;
+    const k = e.key.toLowerCase();
+    if (k === 'escape') { e.preventDefault(); takeEnd(); return; }
+    const t = TAKE_MAP[k];
+    if (!t) return;
+    e.preventDefault();
+    TAKE.keys[t] = true;
+    if (t === 'q' || t === 'e' || t === 'r' || t === 'h') TAKE.pulse[t] = Date.now() + 150;
+  });
+  document.addEventListener('keyup', (e) => {
+    if (!TAKE.on) return;
+    const t = TAKE_MAP[e.key.toLowerCase()];
+    if (t) TAKE.keys[t] = false;
+  });
+
+  // 鼠标指向 = 出手方向（只在画布上移动时更新）
+  cv.addEventListener('pointermove', (e) => {
+    if (!TAKE.on || !state || !me || !SCALE) return;
+    const rect = cv.getBoundingClientRect();
+    const wx = (e.clientX - rect.left - cv.clientWidth / 2) / SCALE + cam.x;
+    const wy = (e.clientY - rect.top - cv.clientHeight / 2) / SCALE + cam.y;
+    const dx = wx - me.x, dy = wy - me.y, dl = Math.hypot(dx, dy);
+    if (dl > 1) { TAKE.aim = { x: dx / dl, y: dy / dl }; TAKE.hasAim = true; }
+  });
+  cv.addEventListener('pointerdown', (e) => { if (TAKE.on) { TAKE.keys.atk = true; e.preventDefault(); } });
+  cv.addEventListener('pointerup', () => { if (TAKE.on) TAKE.keys.atk = false; });
+
+  // 触屏按键（手机接管）
+  for (const b of document.querySelectorAll('[data-tk]')) {
+    const k = b.dataset.tk;
+    const on = (e) => {
+      e.preventDefault(); if (!TAKE.on) return;
+      if (k === 'atk') TAKE.keys.atk = true;
+      else { TAKE.keys[k] = true; if ('qerh'.indexOf(k) >= 0) TAKE.pulse[k] = Date.now() + 150; }
+    };
+    const off = (e) => { e.preventDefault(); TAKE.keys[k] = false; };
+    b.addEventListener('pointerdown', on);
+    b.addEventListener('pointerup', off);
+    b.addEventListener('pointerleave', off);
+    b.addEventListener('pointercancel', off);
+  }
+  window.__take = TAKE; // 调试用：CDP 可读写接管状态（不参与逻辑）
+
+
 
   // 聊天
   $('btnChatSend').onclick = sendChat;
