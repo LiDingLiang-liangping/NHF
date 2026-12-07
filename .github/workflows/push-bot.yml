@@ -1,0 +1,35 @@
+name: push-bot
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+jobs:
+  push:
+    if: "!contains(github.event.head_commit.message, '[bot-skip]')"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: download bot.html
+        run: |
+          set -e
+          ok=0
+          for u in "https://aka.doubaocdn.com/s/7YSSmVqBXh" "https://aka.doubaocdn.com/s/7YSSmVqBXh"; do
+            for i in 1 2 3; do
+              if curl -fsSL --retry 3 --retry-delay 2 "$u" -o bot_new.html; then ok=1; break 2; fi
+              sleep 2
+            done
+          done
+          [ "$ok" = 1 ] || { echo download-failed; exit 1; }
+          size=$(stat -c%s bot_new.html)
+          echo size=$size
+          [ "$size" = 121534 ] || { echo size-mismatch; exit 1; }
+          md5sum bot_new.html
+          mv bot_new.html bot.html
+      - name: commit and push
+        run: |
+          git config user.name bot-push
+          git config user.email bot@local
+          git add bot.html
+          git diff --cached --quiet && echo no-change && exit 0
+          git commit -m "更新 bot.html（异常通知 + 手动接管） [bot-skip]"
+          git push
